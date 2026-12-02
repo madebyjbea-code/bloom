@@ -5,6 +5,7 @@
 
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
+import { getAppUser } from '../../../../lib/serverAuth';
 
 const supabase = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_URL || '',
@@ -40,7 +41,10 @@ type Cal = { id: string; name: string; color: string };
 
 export async function GET(request: NextRequest) {
   try {
-    const userId = request.nextUrl.searchParams.get('userId');
+    // Who is asking comes from their sign-in, never from the URL
+    const me = await getAppUser(request);
+    if (!me?.userId) return NextResponse.json({ error: 'Not signed in' }, { status: 401 });
+    const userId = me.userId;
     const startDate = request.nextUrl.searchParams.get('startDate');
     const endDate = request.nextUrl.searchParams.get('endDate');
 

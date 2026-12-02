@@ -6,11 +6,13 @@
 //   • MacrosCard       today's macros against editable targets + limits
 //   • SugarCard        free vs natural sugar (replaces the old total-sugar card)
 
+import { authFetch } from '../lib/authClient';
 import { useState, useEffect } from 'react';
 import {
   sumMacros, dayMicroPercents, MICROS, classifySugar, DEFAULT_TARGETS, saveTargets,
 } from '../lib/nutrientModel';
 import { loadSavedMeals, upsertSavedMeal, deleteSavedMeal, markSavedMealUsed } from '../lib/savedMeals';
+import { parseMeal } from '../lib/mealParser';
 
 const CARD  = { background: 'white', border: '1.5px solid #e8e4de', borderRadius: 20, padding: '18px 20px', marginBottom: 20 };
 const LABEL = { fontSize: 10, fontWeight: 600, textTransform: 'uppercase', letterSpacing: '1.2px', color: '#888', marginBottom: 14 };
@@ -49,6 +51,60 @@ function loadRecipes() {
 }
 function saveRecipes(list) { try { localStorage.setItem(RECIPES_KEY, JSON.stringify(list)); } catch {} }
 
+// ── Real-unit +/− ────────────────────────────────────────────────────────────
+// "4 tbsp parmesan" steps by ½ tbsp, "⅔ cup oats" by ¼ cup, "120 g rice" by
+// 10 g, "2 dates" by 1 — instead of jumping ¾× / 1¼× of the whole amount.
+// Grams move in proportion to the quantity, so the nutrient estimate follows.
+const FRAC_CH = { '½': 0.5, '⅓': 1 / 3, '⅔': 2 / 3, '¼': 0.25, '¾': 0.75, '⅛': 0.125 };
+const WORD_Q = { a: 1, an: 1, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, half: 0.5 };
+function amountParts(text) {
+  if (!text) return null;
+  const t = String(text).trim().replace(/^~\s*/, '');
+  let m = t.match(/^(\d+(?:[.,]\d+)?)\s*([½⅓⅔¼¾⅛])?\s*(.*)$/);
+  if (m) return { qty: parseFloat(m[1].replace(',', '.')) + (m[2] ? FRAC_CH[m[2]] : 0), rest: m[3].trim() };
+  m = t.match(/^(\d+)\/(\d+)\s*(.*)$/);
+  if (m && Number(m[2])) return { qty: Number(m[1]) / Number(m[2]), rest: m[3].trim() };
+  m = t.match(/^([½⅓⅔¼¾⅛])\s*(.*)$/);
+  if (m) return { qty: FRAC_CH[m[1]], rest: m[2].trim() };
+  m = t.match(/^(half an?|a half|a|an|one|two|three|four|five|six|half)\s+(.*)$/i);
+  if (m) return { qty: /half/i.test(m[1]) ? 0.5 : WORD_Q[m[1].toLowerCase()], rest: m[2].trim() };
+  return null;
+}
+const UNIT_STEPS = [
+  [/^(tbsps?|tablespoons?|el)\b/i, 0.5], [/^(tsps?|teaspoons?|tl)\b/i, 0.5], [/^(cups?|mugs?)\b/i, 0.25],
+  [/^(kg|l|litres?|liters?)\b/i, 0.1], [/^(oz|ounces?)\b/i, 0.5],
+  [/^(handfuls?|servings?|portions?|bowls?|glass(es)?)\b/i, 0.5],
+  [/^(pinch(es)?|dash(es)?|cans?|scoops?)\b/i, 1],
+];
+function stepFor(parts, grams) {
+  if (/^(g|grams?|gr|ml)\b/i.test(parts.rest)) {
+    const base = parts.qty || grams;
+    return base < 30 ? 5 : base < 150 ? 10 : base < 500 ? 25 : 50;
+  }
+  const hit = UNIT_STEPS.find(([re]) => re.test(parts.rest));
+  if (hit) return hit[1];
+  return parts.qty < 2 ? 0.5 : 1; // counted things: slices, cloves, dates, eggs…
+}
+const PLURALS = { cup: 'cups', slice: 'slices', piece: 'pieces', clove: 'cloves', handful: 'handfuls', pinch: 'pinches', serving: 'servings', can: 'cans', scoop: 'scoops', square: 'squares', glass: 'glasses', bowl: 'bowls', fillet: 'fillets', portion: 'portions' };
+const SINGULARS = Object.fromEntries(Object.entries(PLURALS).map(([a, b]) => [b, a]));
+function fmtQty(q) {
+  const whole = Math.floor(q + 1e-9), frac = q - whole;
+  const hit = [[0.125, '⅛'], [0.25, '¼'], [1 / 3, '⅓'], [0.5, '½'], [2 / 3, '⅔'], [0.75, '¾']].find(([v]) => Math.abs(frac - v) < 0.02);
+  if (frac < 0.02) return String(whole);
+  if (hit) return whole ? `${whole}${hit[1]}` : hit[1];
+  return String(Math.round(q * 10) / 10);
+}
+function withQty(rest, qty) {
+  const [first, ...more] = rest.split(' ');
+  const low = (first || '').toLowerCase();
+  let word = first;
+  if (qty > 1 && PLURALS[low]) word = PLURALS[low];
+  if (qty <= 1 && SINGULARS[low]) word = SINGULARS[low];
+  else if (qty <= 1 && !more.length && /[^su]s$/i.test(first || '')) word = first.slice(0, -1); // "1 dates" → "1 date"
+  const r = [word, ...more].filter(Boolean).join(' ');
+  return `${fmtQty(qty)}${r ? ` ${r}` : ''}`;
+}
+
 const withKeys = (items) => (items || []).map((i) => ({ ...i, factor: 1, key: `${i.name}-${Math.random().toString(36).slice(2, 7)}` }));
 function parsedFromSnapshot(snap, extra = {}) {
   const kind = snap.kind || 'single';
@@ -83,7 +139,7 @@ function shareOf(p) {
 }
 
 // initial = { text, snapshot } reopens a logged meal for editing
-export function TypeMealPanel({ quality, busy, onConfirm, onBack, takeout = false, onQuickTakeout, initial = null, editing = false }) {
+export function TypeMealPanel({ quality, busy, onConfirm, onBack, takeout = false, onQuickTakeout, initial = null, editing = false, preselectSaved = null, gentle = false }) {
   const [text, setText] = useState(initial?.text || '');
   const [parsing, setParsing] = useState(false);
   const [parsed, setParsed] = useState(() => (initial?.snapshot ? parsedFromSnapshot(initial.snapshot) : null)); // { title, kind, items: [...{ factor }], servingsMade, servingsEaten, portion, eatenFraction }
@@ -93,9 +149,23 @@ export function TypeMealPanel({ quality, busy, onConfirm, onBack, takeout = fals
   const [showAllSaved, setShowAllSaved] = useState(false);
   const [saveOn, setSaveOn] = useState(false);
   const [saveName, setSaveName] = useState('');
+  const [addText, setAddText] = useState('');
   useEffect(() => { setLeftovers(loadRecipes()); setSaved(loadSavedMeals()); }, []);
+  // Opened from a ⭐ My meals shortcut on the Nourish card
+  useEffect(() => { if (preselectSaved) applySaved(preselectSaved); }, [preselectSaved?.id]);
 
-  function useSaved(m) {
+  // Something missing from the read? Type it in and it joins the list.
+  function addIngredient() {
+    const t = addText.trim();
+    if (!t) return;
+    let found = [];
+    try { found = parseMeal(t, quality).items; } catch {}
+    if (!found.length) return;
+    setParsed((p) => ({ ...p, items: [...p.items, ...withKeys(found)] }));
+    setAddText('');
+  }
+
+  function applySaved(m) {
     setText(m.text || '');
     setParsed(parsedFromSnapshot(m.snapshot, { savedId: m.id, title: m.snapshot.title || m.name }));
     setSaveOn(false); setSaveName(m.name);
@@ -109,7 +179,7 @@ export function TypeMealPanel({ quality, busy, onConfirm, onBack, takeout = fals
     if (!text.trim()) return;
     setParsing(true); setError('');
     try {
-      const res = await fetch('/api/parse-meal', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text, quality, takeout }) });
+      const res = await authFetch('/api/parse-meal', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text, quality, takeout }) });
       const data = await res.json();
       if (!res.ok || !data.items?.length) throw new Error(data.error || 'Could not read that meal');
       const kind = takeout ? 'takeout' : data.kind || 'single';
@@ -148,6 +218,17 @@ export function TypeMealPanel({ quality, busy, onConfirm, onBack, takeout = fals
   const update = (key, patch) => setParsed((p) => ({ ...p, items: p.items.map((i) => (i.key === key ? { ...i, ...patch } : i)) }));
   const remove = (key) => setParsed((p) => ({ ...p, items: p.items.filter((i) => i.key !== key) }));
   const step = (item, dir) => {
+    const parts = item.factor === 1 ? amountParts(item.amountText) : null;
+    if (parts && parts.qty > 0) {
+      const st = stepFor(parts, item.grams);
+      // snap to the step grid: ⅔ cup + ¼ → ¾ cup (not 0.92 cup)
+      const units = parts.qty / st;
+      const snapped = dir > 0 ? (Math.floor(units + 1e-6) + 1) * st : (Math.ceil(units - 1e-6) - 1) * st;
+      const next = Math.max(st, Math.round(snapped * 1000) / 1000);
+      if (Math.abs(next - parts.qty) < 1e-6) return;
+      update(item.key, { grams: Math.max(0.1, r1(item.grams * (next / parts.qty))), amountText: withQty(parts.rest, next), estimated: false });
+      return;
+    }
     const idx = FACTORS.indexOf(item.factor);
     const next = FACTORS[Math.min(FACTORS.length - 1, Math.max(0, idx + dir))];
     update(item.key, { factor: next, estimated: false });
@@ -235,7 +316,7 @@ export function TypeMealPanel({ quality, busy, onConfirm, onBack, takeout = fals
                   <div style={{ fontSize: 13, fontWeight: 600, color: '#2a2a2a', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{m.name}</div>
                   <div style={{ fontSize: 11, color: '#6a7a6a' }}>{kindLine(m.snapshot)}{m.uses ? ` · logged ${m.uses}×` : ''}</div>
                 </div>
-                <button onClick={() => useSaved(m)} style={{ padding: '6px 12px', borderRadius: 99, border: 'none', background: '#5a7a5a', color: 'white', fontSize: 11.5, fontWeight: 600, cursor: 'pointer', fontFamily: FONT }}>Use</button>
+                <button onClick={() => applySaved(m)} style={{ padding: '6px 12px', borderRadius: 99, border: 'none', background: '#5a7a5a', color: 'white', fontSize: 11.5, fontWeight: 600, cursor: 'pointer', fontFamily: FONT }}>Use</button>
                 <button aria-label={`Remove ${m.name} from my meals`} onClick={() => removeSaved(m)} style={{ ...stepBtn, width: 26, height: 26, border: 'none', color: '#bbb', background: 'none' }}>✕</button>
               </div>
             ))}
@@ -329,7 +410,7 @@ export function TypeMealPanel({ quality, busy, onConfirm, onBack, takeout = fals
               <div style={{ fontSize: 11.5, fontWeight: 600, color: '#7a5a10', margin: '10px 0 6px' }}>How much did you eat?</div>
               <Chips options={EATEN} value={parsed.eatenFraction} onChange={(v) => set({ eatenFraction: v })} />
               <div style={{ fontSize: 11, color: '#8a7040', marginTop: 8, lineHeight: 1.5 }}>
-                Amounts below are a typical regular restaurant portion — includes the oil and sugar most kitchens add. You’ll log about <strong>{r0(wholeGrams * share)} g</strong>.
+                {gentle ? 'Amounts below are a typical regular portion — adjust if yours looked different.' : <>Amounts below are a typical regular restaurant portion — includes the oil and sugar most kitchens add. You’ll log about <strong>{r0(wholeGrams * share)} g</strong>.</>}
               </div>
               {!parsed.matched && (
                 <div style={{ fontSize: 11, color: '#a06040', marginTop: 6, lineHeight: 1.5 }}>We don’t know this dish well yet, so this is rough — adding its main parts (e.g. “rice, chicken, peanut sauce”) makes it better.</div>
@@ -353,8 +434,10 @@ export function TypeMealPanel({ quality, busy, onConfirm, onBack, takeout = fals
                         {i.estimated && <span style={{ color: '#9a6810' }}> · amount guessed</span>}
                       </div>
                     </div>
-                    <button aria-label={`Less ${i.display}`} onClick={() => step(i, -1)} style={stepBtn}>−</button>
-                    <button aria-label={`More ${i.display}`} onClick={() => step(i, +1)} style={stepBtn}>+</button>
+                    {(() => { const pa = i.factor === 1 ? amountParts(i.amountText) : null; const st = pa ? stepFor(pa, i.grams) : null; const hint = st ? ` (${fmtQty(st)}${pa.rest ? ` ${pa.rest.split(' ')[0]}` : ''})` : ''; return (<>
+                    <button aria-label={`Less ${i.display}${hint}`} title={`−${hint.replace(/[()]/g, '').trim()}`} onClick={() => step(i, -1)} style={stepBtn}>−</button>
+                    <button aria-label={`More ${i.display}${hint}`} title={`+${hint.replace(/[()]/g, '').trim()}`} onClick={() => step(i, +1)} style={stepBtn}>+</button>
+                    </>); })()}
                     <button aria-label={`Remove ${i.display}`} onClick={() => remove(i.key)} style={{ ...stepBtn, border: 'none', color: '#bbb' }}>✕</button>
                   </div>
                   {i.question && (
@@ -372,6 +455,15 @@ export function TypeMealPanel({ quality, busy, onConfirm, onBack, takeout = fals
               );
             })}
           </div>
+          {/* + Add something we missed */}
+          <div style={{ display: 'flex', gap: 6, marginTop: 8 }}>
+            <input value={addText} onChange={(e) => setAddText(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addIngredient(); } }}
+              placeholder="+ Add an ingredient, e.g. 1 tbsp olive oil" aria-label="Add an ingredient"
+              style={{ flex: 1, minWidth: 0, padding: '8px 11px', borderRadius: 10, border: '1.5px dashed #cfdccf', fontSize: 12.5, fontFamily: FONT, outline: 'none', background: '#fbfdfb' }} />
+            <button onClick={addIngredient} disabled={!addText.trim()}
+              style={{ padding: '8px 13px', borderRadius: 10, border: 'none', background: addText.trim() ? '#5a7a5a' : '#e8e4de', color: 'white', fontSize: 12, fontWeight: 600, cursor: addText.trim() ? 'pointer' : 'not-allowed', fontFamily: FONT }}>Add</button>
+          </div>
+
           {/* ⭐ Save to my meals */}
           {!parsed.leftoverId && (
             <div style={{ marginTop: 12, padding: '10px 12px', borderRadius: 12, border: `1.5px solid ${saveOn ? '#8aad8a' : '#e8e4de'}`, background: saveOn ? '#f4f8f4' : 'white' }}>
@@ -630,7 +722,7 @@ export function SugarCard({ entries, meals, limit = 25 }) {
         </p>
       )}
       <div style={{ padding: '9px 12px', background: '#f7f3ed', borderRadius: 10, fontSize: 11, color: '#777', lineHeight: 1.6 }}>
-        🔬 Whole or chopped fruit keeps its sugar inside the cell walls, alongside fibre, so it isn’t counted. Mashing, blending or juicing releases it — Bloom follows the UK/NHS rule and counts purées, smoothies and juice as free sugar.
+        🔬 Whole or chopped fruit keeps its sugar inside the cell walls, alongside fibre, so it isn’t counted. Mashing, blending or juicing releases it — WELL follows the UK/NHS rule and counts purées, smoothies and juice as free sugar.
       </div>
     </div>
   );

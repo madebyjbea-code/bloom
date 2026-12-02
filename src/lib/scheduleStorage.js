@@ -1,5 +1,5 @@
 // src/lib/scheduleStorage.js
-// Bloom's day plan, stored in the browser (localStorage).
+// WELL's day plan, stored in the browser (localStorage).
 // No Supabase / RLS involved, so scheduling works instantly.
 // Google Calendar (when connected) is the cross-device copy.
 

@@ -14,7 +14,7 @@ const ARCHETYPE_PROGRAMS = {
       { icon: '😴', name: 'Sleep Architecture', habit: 'Phone off at 9:30 PM', why: 'Cortisol dysregulation from chronic stress disrupts sleep. Re-anchoring your sleep timing is the single highest-leverage reset.', science: 'Walker (2017): consistent sleep timing reduces cortisol variance and improves mood stability within 14 days.' },
       { icon: '🫁', name: 'Nervous System Reset', habit: '5-min box breathing after lunch + before bed', why: 'Box breathing directly activates the vagal nerve — your body\'s parasympathetic brake. Two daily sessions begin down-regulating your chronic stress response.', science: 'Zaccaro et al. (2018): slow-paced breathing activates vagal tone; effects measurable within a single session.' },
       { icon: '🥗', name: 'Cortisol Nutrition', habit: 'Protein + fat breakfast within 90 min of waking', why: 'Skipping breakfast elevates cortisol further. Protein and fat stabilise blood glucose and blunt the morning cortisol spike.', science: 'Farshchi et al. (2005): regular breakfast improved insulin sensitivity and reduced cortisol response in fatigued individuals.' },
-      { icon: '🚶', name: 'Gentle Movement', habit: 'Daily outdoor walk (10 min)', why: 'Even 10 minutes of outdoor walking reduces cortisol measurably. Nature exposure reduces rumination — the thought pattern most associated with burnout.', science: 'Bratman et al. (2015): nature walks reduce rumination and subgenual prefrontal cortex activity.' },
+      { icon: '🚶', name: 'Gentle Movement', habit: 'Get outside daily (10 min)', why: 'Even 10 minutes outside — a walk, sitting in a park, coffee on the balcony — reduces cortisol measurably. Nature exposure reduces rumination — the thought pattern most associated with burnout.', science: 'Bratman et al. (2015): nature walks reduce rumination and subgenual prefrontal cortex activity.' },
       { icon: '📖', name: 'Mindful Anchor', habit: '2-min evening gratitude log', why: 'Gratitude practice before sleep reduces pre-sleep cognitive arousal — the racing thoughts that keep burnt-out people awake.', science: 'Digdon & Koble (2011): gratitude journalling significantly improved sleep quality and reduced sleep latency.' },
       { icon: '🌱', name: 'Plant Reset', habit: 'One plant-based meal daily', why: 'Gut microbiome diversity directly impacts mood and stress resilience via the gut-brain axis.', science: 'Sonnenburg & Sonnenburg (2021): dietary fibre diversity reduces systemic inflammation markers in 4 weeks.' },
     ],
@@ -155,7 +155,7 @@ export default function ProgramReveal({ onAccept }) {
 
       {/* HEADER */}
       <div style={{ background: '#1a1a16', padding: '16px 32px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12 }}>
-        <span style={{ fontFamily: 'Syne, sans-serif', fontSize: 15, fontWeight: 800, color: '#b5ceb5', letterSpacing: 3, textTransform: 'uppercase' }}>BLOOM</span>
+        <span style={{ fontFamily: 'Syne, sans-serif', fontSize: 15, fontWeight: 800, color: '#b5ceb5', letterSpacing: 3, textTransform: 'uppercase' }}>WELL</span>
         <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8, background: 'rgba(122,158,126,0.15)', border: '1px solid rgba(122,158,126,0.3)', borderRadius: 99, padding: '6px 16px', fontSize: 12, color: '#b5ceb5', fontWeight: 600 }}>
           {archetypeIcon} {archetypeName} · {chronoLabels[chronotype] || 'Bear chronotype'}
         </div>

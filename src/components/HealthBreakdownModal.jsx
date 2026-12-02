@@ -4,10 +4,10 @@
 // what's holding it back, today's ceiling, and the single best next move.
 //
 // It mirrors the real rules in Dashboard.jsx / store.ts:
-//   • ceiling 90 % until all 4 pillars are met (water, mindfulness, movement, sleep)
+//   • ceiling 90 % until all 5 logged pillars are met (water, mindfulness, movement, sleep, connection)
 //   • −5 on that ceiling when no meal is logged in Nourish
 //   • +3 per habit done, +1 water, +2 mindfulness, +1 movement
-//   • overnight dip based on YESTERDAY: 0 if all 4 pillars + a meal were logged,
+//   • overnight dip based on YESTERDAY: 0 if all 6 pillars (incl. a meal) were logged,
 //     −1 per thing missed (max −5), −5 if nothing was logged; none on rest days
 //   • bad-habit slips cost their penalty when logged
 //   • 3 processed meals in a row → −3
@@ -60,7 +60,7 @@ function readNourishToday() {
 
 export default function HealthBreakdownModal({
   health, cap, pillars, habitsDone, habitsTotal, remainingHabitNames = [],
-  badSlips = [], overnightApplied, isRestDay, onClose, onLogStats, onLogSleep, onGoNourish, onGoHabits,
+  badSlips = [], overnightApplied, isRestDay, onClose, onLogStats, onLogSleep, onLogConnection, onGoNourish, onGoHabits,
 }) {
   const nourish = readNourishToday();
   // Overnight dip — read straight from the store so it shows the real amount
@@ -76,15 +76,16 @@ export default function HealthBreakdownModal({
 
   // ── Best next move ──
   let best = null;
-  const gapOrder = { movement: 0, water: 1, mindfulness: 2, sleep: 3 };
+  const gapOrder = { movement: 0, water: 1, mindfulness: 2, connection: 3, sleep: 4 };
   const nextPillar = [...pillarsOpen].sort((a, b) => gapOrder[a.key] - gapOrder[b.key])[0];
   if (nextPillar) {
     const lifts = pillarsOpen.length === 1 ? `Lifts your ceiling from ${cap} to ${nourish.logged ? 100 : 95}` : `${pillarsOpen.length - 1} more pillar${pillarsOpen.length > 2 ? 's' : ''} after this unlocks 100`;
     const title = nextPillar.key === 'movement' ? `A ${Math.max(5, Math.ceil(nextPillar.remaining))}-minute walk`
       : nextPillar.key === 'water' ? `${Math.max(0.25, Math.ceil(nextPillar.remaining * 4) / 4)} L more water`
       : nextPillar.key === 'mindfulness' ? `${Math.max(5, Math.ceil(nextPillar.remaining))} minutes of mindfulness`
+      : nextPillar.key === 'connection' ? 'A moment of connection — a call, a friend, or time for yourself'
       : 'Log last night’s sleep';
-    best = { title, sub: lifts, action: nextPillar.key === 'sleep' ? onLogSleep : onLogStats, cta: 'Log it' };
+    best = { title, sub: lifts, action: nextPillar.key === 'sleep' ? onLogSleep : nextPillar.key === 'connection' ? (onLogConnection || onLogStats) : (onLogStats), cta: 'Log it' };
   } else if (!nourish.logged) {
     best = { title: 'Log a meal in Nourish', sub: `Lifts your ceiling from ${cap} to 100`, action: onGoNourish, cta: 'Open' };
   } else if (habitsLeft > 0) {
@@ -134,7 +135,7 @@ export default function HealthBreakdownModal({
           {habitsDone > 0 && <Row tone="good" title="Habits" detail={`${habitsDone} of ${habitsTotal} done today`} pill={`+${habitsDone * 3}`} />}
           {nourish.logged && <Row tone="good" title="Meal logged" detail="Keeps the top 5% unlocked" pill="unlocked" />}
           {isRestDay && <Row tone="good" title="Rest day" detail="No overnight dip today" pill="protected" />}
-          {!isRestDay && ranToday && dip === 0 && lastDecayAmount === 0 && <Row tone="good" title="Yesterday was complete" detail="All 4 pillars and a meal logged — no overnight dip" pill="no dip" />}
+          {!isRestDay && ranToday && dip === 0 && lastDecayAmount === 0 && <Row tone="good" title="Yesterday was complete" detail="All 6 pillars logged — no overnight dip" pill="no dip" />}
           {!pillarsMet.length && !habitsDone && !nourish.logged && !isRestDay && !(ranToday && lastDecayAmount === 0) && <div style={{ fontSize: 12.5, color: '#999', padding: '10px 0 12px' }}>Nothing yet today — every small thing counts.</div>}
         </div>
 
@@ -150,7 +151,7 @@ export default function HealthBreakdownModal({
           {badSlips.map((b) => <Row key={b.name} tone="bad" title={b.name} detail="Logged honestly today" pill={`−${b.penalty}`} />)}
           {nourish.dipToday && <Row tone="bad" title="3 processed meals in a row" detail="Small dip applied today" pill="−3" />}
           {!nourish.dipToday && nourish.streak === 2 && <Row tone="warn" title="Processed meals" detail="2 in a row — a 3rd costs 3" pill="watch" />}
-          {dip > 0 && <Row tone="warn" title="Overnight dip" detail={`${dipDetail}. Log all 4 pillars and a meal today for no dip tomorrow.`} pill={`−${dip}`} />}
+          {dip > 0 && <Row tone="warn" title="Overnight dip" detail={`${dipDetail}. Cover all 6 pillars today for no dip tomorrow.`} pill={`−${dip}`} />}
           {!pillarsOpen.length && nourish.logged && !habitsLeft && !badSlips.length && !dip && <div style={{ fontSize: 12.5, color: '#999', padding: '10px 0 12px' }}>Nothing — you’ve done everything for today 🌿</div>}
         </div>
 

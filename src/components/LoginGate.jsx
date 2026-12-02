@@ -51,7 +51,7 @@ export default function LoginGate({ children }) {
       return
     }
 
-    alert('Check your email for a secure login link to access BLOOM.')
+    alert('Check your email for a secure login link to access WELL.')
   }
 
   if (isLoading) {
@@ -67,7 +67,7 @@ export default function LoginGate({ children }) {
       >
         <div style={{ textAlign: 'center' }}>
           <div style={{ fontSize: '48px', marginBottom: '20px' }}>🌱</div>
-          <p style={{ color: '#888', fontSize: '14px' }}>Loading BLOOM...</p>
+          <p style={{ color: '#888', fontSize: '14px' }}>Loading WELL...</p>
         </div>
       </div>
     )
@@ -105,7 +105,7 @@ export default function LoginGate({ children }) {
                 color: '#1a1a1a',
               }}
             >
-              🌱 BLOOM
+              🌱 WELL
             </h1>
             <p
               style={{

@@ -4,7 +4,7 @@ import { useState, useEffect } from 'react';
 import { useStore } from '../lib/store';
 import { supabase } from '../lib/supabase';
 
-export default function TabBadHabits({ onAdd, onToast }) {
+export default function TabBadHabits({ onAdd, onToast, hideRestDay = false, scroll = false, compact = false }) {
   const userId       = useStore(s => s.userId);
   const badHabits    = useStore(s => s.badHabits);
   const logs         = useStore(s => s.badHabitLogsToday);
@@ -12,20 +12,15 @@ export default function TabBadHabits({ onAdd, onToast }) {
   const health       = useStore(s => s.health);
   const setStats     = useStore(s => s.setStats);
   const isRestDay    = useStore(s => s.isRestDayToday);
-  const restDayReason = useStore(s => s.restDayReason);
-  const restDaysThisWeek = useStore(s => s.restDaysThisWeek);
-  const restWeekStart = useStore(s => s.restWeekStart);
-  const setRestDay   = useStore(s => s.setRestDay);
-  const setRestDaysThisWeek = useStore(s => s.setRestDaysThisWeek);
+  const clearBadHabitLog = useStore(s => s.clearBadHabitLog);
+  const removeBadHabit   = useStore(s => s.removeBadHabit);
 
   const [history, setHistory] = useState({}); // { 'YYYY-MM-DD': { habitKey: log } }
   const [quantInputs, setQuantInputs] = useState({}); // local input state per habit
-  const [confirmRest, setConfirmRest] = useState(false);
   const [badHabitGoals, setBadHabitGoals] = useState({}); // { habitKey: { type, target, setAt } }
   const [goalEditing, setGoalEditing] = useState(null); // habitKey being edited
 
   const today = new Date().toISOString().split('T')[0];
-  const REST_DAYS_PER_WEEK = 2;
 
   useEffect(() => {
     if (!userId) return;
@@ -158,40 +153,39 @@ export default function TabBadHabits({ onAdd, onToast }) {
     }
   }
 
-  async function toggleRestDay() {
-    if (isRestDay) {
-      // Cancelling rest day
-      setRestDay(false, null);
-      if (userId) {
-        try { await supabase.from('rest_days').delete().eq('user_id', userId).eq('date', today); }
-        catch (e) { console.error(e); }
-      }
-      setRestDaysThisWeek(Math.max(0, restDaysThisWeek - 1), restWeekStart || today);
-      onToast?.('Rest day cancelled');
-    } else {
-      // Activating rest day
-      if (restDaysThisWeek >= REST_DAYS_PER_WEEK) {
-        onToast?.(`Already used ${REST_DAYS_PER_WEEK} rest days this week — resets Monday`);
-        return;
-      }
-      setConfirmRest(true);
+  // Clear today's entry (mis-tap or changed mind). Refunds the penalty if it was a slip.
+  async function undoToday(h) {
+    const prev = logs[h.key];
+    if (!prev) return;
+    clearBadHabitLog(h.key);
+    setQuantInputs(q => { const n = { ...q }; delete n[h.key]; return n; });
+    if (userId) {
+      try { await supabase.from('bad_habit_logs').delete().eq('user_id', userId).eq('bad_habit_key', h.key).eq('date', today); }
+      catch (e) { console.error('undo log', e); }
     }
+    setHistory(hist => { const day = { ...(hist[today] || {}) }; delete day[h.key]; return { ...hist, [today]: day }; });
+    if (prev.failed) await adjustHealth(+h.healthPenalty);
+    onToast?.(prev.failed ? `↺ Cleared · +${h.healthPenalty} ❤️ back` : '↺ Cleared today’s entry');
   }
 
-  async function confirmRestDay(reason) {
-    setConfirmRest(false);
-    setRestDay(true, reason);
+  // Stop tracking a bad habit. Past logs stay in the database (history), the
+  // habit row is deleted so it doesn't come back on the next load.
+  async function deleteBadHabit(h) {
+    if (typeof window !== 'undefined' && !window.confirm(`Stop tracking “${h.name}”? Your past logs are kept.`)) return;
+    if (logs[h.key]?.failed) await adjustHealth(+h.healthPenalty); // don't leave today's penalty behind
+    removeBadHabit(h.key);
     if (userId) {
       try {
-        await supabase.from('rest_days').upsert(
-          { user_id: userId, date: today, reason },
-          { onConflict: 'user_id,date' }
-        );
-      } catch (e) { console.error(e); }
+        await supabase.from('bad_habits').delete().eq('user_id', userId).eq('key', h.key);
+        await supabase.from('bad_habit_logs').delete().eq('user_id', userId).eq('bad_habit_key', h.key).eq('date', today);
+      } catch (e) { console.error('delete bad habit', e); }
     }
-    const monday = restWeekStart || today;
-    setRestDaysThisWeek(restDaysThisWeek + 1, monday);
-    onToast?.(`🌙 ${reason === 'travel' ? 'Travel' : reason === 'sick' ? 'Sick' : 'Rest'} day on — no decay tonight`);
+    try {
+      const goals = JSON.parse(localStorage.getItem('bloom-bad-habit-goals') || '{}');
+      delete goals[h.key];
+      localStorage.setItem('bloom-bad-habit-goals', JSON.stringify(goals));
+    } catch {}
+    onToast?.(`${h.emoji} ${h.name} removed`);
   }
 
   // 7-day history grid
@@ -202,70 +196,32 @@ export default function TabBadHabits({ onAdd, onToast }) {
   }
   const dayLabels = last7.map(d => new Date(d).toLocaleDateString('en', { weekday: 'short' })[0]);
 
+  // Home (compact): nothing set → one small link; otherwise a slim header + the scrolling cards
+  if (compact && badHabits.length === 0) {
+    return (
+      <button onClick={onAdd}
+        style={{ width: '100%', display: 'flex', alignItems: 'center', gap: 14, textAlign: 'left', background: 'white', border: '1.5px solid #f0dede', borderRadius: 16, padding: '16px 18px', cursor: 'pointer', fontFamily: 'DM Sans,sans-serif' }}>
+        <span style={{ width: 40, height: 40, borderRadius: 12, background: '#fbeeee', color: '#a85a5a', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 20, flexShrink: 0 }}>＋</span>
+        <span style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+          <span style={{ fontSize: 15, fontWeight: 700, color: '#2a2a2a' }}>Track a habit to stop</span>
+          <span style={{ fontSize: 12.5, color: '#888', lineHeight: 1.45 }}>Doom-scrolling, late-night snacking, too much caffeine… Noticing it is the first step.</span>
+        </span>
+      </button>
+    );
+  }
+
   return (
-    <div style={{ padding: 24, maxWidth: 1100, margin: '0 auto' }}>
+    <div style={compact ? {} : { padding: 24, maxWidth: 1100, margin: '0 auto' }}>
 
-      {/* REST DAY BANNER */}
-      <div style={{
-        background: isRestDay ? 'linear-gradient(135deg,#e8e0f0,#d8c8e8)' : 'white',
-        border: `1.5px solid ${isRestDay ? '#a890b8' : '#e8e4de'}`,
-        borderRadius: 16, padding: 18, marginBottom: 20, display: 'flex', alignItems: 'center', gap: 14
-      }}>
-        <div style={{ fontSize: 32 }}>{isRestDay ? '🌙' : '☀️'}</div>
-        <div style={{ flex: 1 }}>
-          <div style={{ fontSize: 14, fontWeight: 600, color: isRestDay ? '#5a3a7a' : '#2a2a2a', marginBottom: 2 }}>
-            {isRestDay
-              ? `${restDayReason === 'travel' ? 'Travel' : restDayReason === 'sick' ? 'Sick' : 'Rest'} day · no decay tonight`
-              : 'Need a pause?'}
-          </div>
-          <div style={{ fontSize: 12, color: isRestDay ? '#7a5a9a' : '#888' }}>
-            {isRestDay
-              ? 'Streaks paused, health protected. You earned this.'
-              : `${REST_DAYS_PER_WEEK - restDaysThisWeek} rest day${REST_DAYS_PER_WEEK - restDaysThisWeek !== 1 ? 's' : ''} left this week · resets Monday`}
-          </div>
-        </div>
-        <button onClick={toggleRestDay}
-          style={{
-            padding: '8px 16px', borderRadius: 99,
-            background: isRestDay ? 'white' : (restDaysThisWeek >= REST_DAYS_PER_WEEK ? '#e8e4de' : '#8aad8a'),
-            color: isRestDay ? '#5a3a7a' : (restDaysThisWeek >= REST_DAYS_PER_WEEK ? '#aaa' : 'white'),
-            border: isRestDay ? '1.5px solid #a890b8' : 'none',
-            fontSize: 12, fontWeight: 600, cursor: 'pointer', fontFamily: 'DM Sans,sans-serif'
-          }}
-        >
-          {isRestDay ? 'Cancel' : 'Take rest day'}
-        </button>
-      </div>
-
-      {/* CONFIRM REST REASON MODAL */}
-      {confirmRest && (
-        <div onClick={() => setConfirmRest(false)}
-          style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 200 }}>
-          <div onClick={e => e.stopPropagation()}
-            style={{ background: 'white', borderRadius: 20, padding: 24, width: 380, maxWidth: '90vw' }}>
-            <h3 style={{ fontFamily: 'Instrument Serif,serif', fontSize: 20, marginBottom: 6 }}>Why a rest day?</h3>
-            <p style={{ fontSize: 12, color: '#888', marginBottom: 16 }}>This helps your future self spot patterns.</p>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-              {[
-                { key: 'rest',   label: '🌿 Just need rest',   sub: 'Planned recovery day' },
-                { key: 'travel', label: '✈️ Travelling',        sub: 'Routine disrupted' },
-                { key: 'sick',   label: '🤒 Feeling unwell',    sub: 'Body needs care' },
-              ].map(r => (
-                <button key={r.key} onClick={() => confirmRestDay(r.key)}
-                  style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', padding: '12px 16px', borderRadius: 12, border: '1.5px solid #e8e4de', background: 'white', cursor: 'pointer', fontFamily: 'DM Sans,sans-serif', textAlign: 'left' }}
-                  onMouseEnter={e => e.currentTarget.style.background = '#f7f3ed'}
-                  onMouseLeave={e => e.currentTarget.style.background = 'white'}
-                >
-                  <div style={{ fontSize: 14, fontWeight: 500 }}>{r.label}</div>
-                  <div style={{ fontSize: 11, color: '#888', marginTop: 2 }}>{r.sub}</div>
-                </button>
-              ))}
-            </div>
-          </div>
-        </div>
-      )}
+      {!hideRestDay && <RestDayToggle onToast={onToast} />}
 
       {/* HEADER + ADD BUTTON */}
+      {compact ? (
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', marginBottom: 10 }}>
+          <div style={{ fontSize: 10, fontWeight: 600, textTransform: 'uppercase', letterSpacing: '1.2px', color: '#888' }}>Habits to stop</div>
+          <button onClick={onAdd} style={{ background: 'none', border: 'none', color: '#a85a5a', fontSize: 12, fontWeight: 600, cursor: 'pointer', fontFamily: 'DM Sans,sans-serif' }}>＋ Add</button>
+        </div>
+      ) : (
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', marginBottom: 16 }}>
         <div>
           <h2 style={{ fontFamily: 'Instrument Serif,serif', fontSize: 24, color: '#2a2a2a' }}>Habits to stop</h2>
@@ -276,6 +232,7 @@ export default function TabBadHabits({ onAdd, onToast }) {
           + Add bad habit
         </button>
       </div>
+      )}
 
       {badHabits.length === 0 ? (
         <div style={{ background: 'white', border: '1.5px solid #e8e4de', borderRadius: 16, padding: 40, textAlign: 'center' }}>
@@ -290,7 +247,10 @@ export default function TabBadHabits({ onAdd, onToast }) {
           </button>
         </div>
       ) : (
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: 12 }}>
+        <div className={scroll ? 'habits-scroll' : undefined}
+          style={scroll
+            ? { display: 'flex', gap: 12, overflowX: 'auto', scrollSnapType: 'x mandatory', paddingBottom: 6, WebkitOverflowScrolling: 'touch' }
+            : { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: 12 }}>
           {badHabits.map(h => {
             const log = logs[h.key];
             const isLogged = log !== undefined;
@@ -301,7 +261,8 @@ export default function TabBadHabits({ onAdd, onToast }) {
                 background: 'white',
                 border: `1.5px solid ${failed ? '#e07070' : isLogged ? '#8aad8a' : '#e8e4de'}`,
                 borderLeft: `3px solid ${failed ? '#e07070' : isLogged ? '#8aad8a' : '#c4a882'}`,
-                borderRadius: 14, padding: 16, opacity: isRestDay ? 0.6 : 1
+                borderRadius: 14, padding: 16, opacity: isRestDay ? 0.6 : 1,
+                ...(scroll ? { flex: '0 0 min(280px, 82%)', scrollSnapAlign: 'start' } : {})
               }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 12 }}>
                   <span style={{ fontSize: 24 }}>{h.emoji}</span>
@@ -311,6 +272,16 @@ export default function TabBadHabits({ onAdd, onToast }) {
                       −{h.healthPenalty} ❤️ if {h.type === 'binary' ? 'done' : `> ${h.threshold} ${h.unit}`}
                     </div>
                   </div>
+                  {isLogged && !isRestDay && (
+                    <button onClick={() => undoToday(h)} title="Clear today's entry" aria-label={`Clear today's entry for ${h.name}`}
+                      style={{ fontSize: 11, color: '#888', background: '#f7f3ed', border: '1px solid #e8e4de', borderRadius: 99, padding: '3px 9px', cursor: 'pointer', fontFamily: 'DM Sans,sans-serif', flexShrink: 0 }}>
+                      ↺ Undo
+                    </button>
+                  )}
+                  <button onClick={() => deleteBadHabit(h)} title="Stop tracking this" aria-label={`Stop tracking ${h.name}`}
+                    style={{ width: 26, height: 26, borderRadius: '50%', border: '1px solid #e8e4de', background: 'white', color: '#bbb', cursor: 'pointer', fontSize: 11, flexShrink: 0 }}
+                    onMouseOver={e => { e.currentTarget.style.borderColor = '#e07070'; e.currentTarget.style.color = '#e07070'; }}
+                    onMouseOut={e => { e.currentTarget.style.borderColor = '#e8e4de'; e.currentTarget.style.color = '#bbb'; }}>✕</button>
                 </div>
 
                 {h.type === 'binary' ? (
@@ -468,5 +439,124 @@ export default function TabBadHabits({ onAdd, onToast }) {
         🧠 <strong>Why this works:</strong> Self-monitoring is one of the most evidence-backed behaviour-change techniques (Michie et al., 2011). The penalty isn&apos;t to shame you — it&apos;s to keep the system honest. Logging a slip is still better than hiding it.
       </div>
     </div>
+  );
+}
+
+// ── Rest day toggle ──────────────────────────────────────────────────────────
+// Lives on its own so Home can show it at the top of the day (it changes
+// tonight's health dip, not just bad habits). TabBadHabits still shows it
+// unless hideRestDay is passed.
+const REST_DAYS_PER_WEEK = 2;
+
+export function RestDayToggle({ onToast, compact = false }) {
+  const userId        = useStore(s => s.userId);
+  const isRestDay     = useStore(s => s.isRestDayToday);
+  const restDayReason = useStore(s => s.restDayReason);
+  const restDaysThisWeek = useStore(s => s.restDaysThisWeek);
+  const restWeekStart = useStore(s => s.restWeekStart);
+  const setRestDay    = useStore(s => s.setRestDay);
+  const setRestDaysThisWeek = useStore(s => s.setRestDaysThisWeek);
+  const [confirmRest, setConfirmRest] = useState(false);
+  const today = new Date().toISOString().split('T')[0];
+
+  async function toggleRestDay() {
+    if (isRestDay) {
+      // Cancelling rest day
+      setRestDay(false, null);
+      if (userId) {
+        try { await supabase.from('rest_days').delete().eq('user_id', userId).eq('date', today); }
+        catch (e) { console.error(e); }
+      }
+      setRestDaysThisWeek(Math.max(0, restDaysThisWeek - 1), restWeekStart || today);
+      onToast?.('Rest day cancelled');
+    } else {
+      // Activating rest day
+      if (restDaysThisWeek >= REST_DAYS_PER_WEEK) {
+        onToast?.(`Already used ${REST_DAYS_PER_WEEK} rest days this week — resets Monday`);
+        return;
+      }
+      setConfirmRest(true);
+    }
+  }
+
+  async function confirmRestDay(reason) {
+    setConfirmRest(false);
+    setRestDay(true, reason);
+    if (userId) {
+      try {
+        await supabase.from('rest_days').upsert(
+          { user_id: userId, date: today, reason },
+          { onConflict: 'user_id,date' }
+        );
+      } catch (e) { console.error(e); }
+    }
+    const monday = restWeekStart || today;
+    setRestDaysThisWeek(restDaysThisWeek + 1, monday);
+    onToast?.(`🌙 ${reason === 'travel' ? 'Travel' : reason === 'sick' ? 'Sick' : 'Rest'} day on — no decay tonight`);
+  }
+
+  return (
+    <>
+      {/* REST DAY BANNER */}
+      <div style={{
+        background: isRestDay ? 'linear-gradient(135deg,#e8e0f0,#d8c8e8)' : 'white',
+        border: `1.5px solid ${isRestDay ? '#a890b8' : '#e8e4de'}`,
+        borderRadius: 16, padding: compact ? '10px 14px' : 18, marginBottom: compact ? 0 : 20, display: 'flex', alignItems: 'center', gap: compact ? 10 : 14
+      }}>
+        <div style={{ fontSize: compact ? 20 : 32 }}>{isRestDay ? '🌙' : '☀️'}</div>
+        <div style={{ flex: 1 }}>
+          <div style={{ fontSize: 14, fontWeight: 600, color: isRestDay ? '#5a3a7a' : '#2a2a2a', marginBottom: 2 }}>
+            {isRestDay
+              ? `${restDayReason === 'travel' ? 'Travel' : restDayReason === 'sick' ? 'Sick' : 'Rest'} day · no decay tonight`
+              : 'Need a pause?'}
+          </div>
+          <div style={{ fontSize: 12, color: isRestDay ? '#7a5a9a' : '#888' }}>
+            {isRestDay
+              ? 'Streaks paused, health protected. You earned this.'
+              : `${REST_DAYS_PER_WEEK - restDaysThisWeek} rest day${REST_DAYS_PER_WEEK - restDaysThisWeek !== 1 ? 's' : ''} left this week · resets Monday`}
+          </div>
+        </div>
+        <button onClick={toggleRestDay}
+          style={{
+            padding: '8px 16px', borderRadius: 99,
+            background: isRestDay ? 'white' : (restDaysThisWeek >= REST_DAYS_PER_WEEK ? '#e8e4de' : '#8aad8a'),
+            color: isRestDay ? '#5a3a7a' : (restDaysThisWeek >= REST_DAYS_PER_WEEK ? '#aaa' : 'white'),
+            border: isRestDay ? '1.5px solid #a890b8' : 'none',
+            fontSize: 12, fontWeight: 600, cursor: 'pointer', fontFamily: 'DM Sans,sans-serif'
+          }}
+        >
+          {isRestDay ? 'Cancel' : 'Take rest day'}
+        </button>
+      </div>
+
+      {/* CONFIRM REST REASON MODAL */}
+      {confirmRest && (
+        <div onClick={() => setConfirmRest(false)}
+          style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 200 }}>
+          <div onClick={e => e.stopPropagation()}
+            style={{ background: 'white', borderRadius: 20, padding: 24, width: 380, maxWidth: '90vw' }}>
+            <h3 style={{ fontFamily: 'Instrument Serif,serif', fontSize: 20, marginBottom: 6 }}>Why a rest day?</h3>
+            <p style={{ fontSize: 12, color: '#888', marginBottom: 16 }}>This helps your future self spot patterns.</p>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              {[
+                { key: 'rest',   label: '🌿 Just need rest',   sub: 'Planned recovery day' },
+                { key: 'travel', label: '✈️ Travelling',        sub: 'Routine disrupted' },
+                { key: 'sick',   label: '🤒 Feeling unwell',    sub: 'Body needs care' },
+              ].map(r => (
+                <button key={r.key} onClick={() => confirmRestDay(r.key)}
+                  style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', padding: '12px 16px', borderRadius: 12, border: '1.5px solid #e8e4de', background: 'white', cursor: 'pointer', fontFamily: 'DM Sans,sans-serif', textAlign: 'left' }}
+                  onMouseEnter={e => e.currentTarget.style.background = '#f7f3ed'}
+                  onMouseLeave={e => e.currentTarget.style.background = 'white'}
+                >
+                  <div style={{ fontSize: 14, fontWeight: 500 }}>{r.label}</div>
+                  <div style={{ fontSize: 11, color: '#888', marginTop: 2 }}>{r.sub}</div>
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+    </>
   );
 }

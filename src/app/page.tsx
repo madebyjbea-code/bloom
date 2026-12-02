@@ -1,38 +1,61 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import Onboarding from '../components/Onboarding';
-import ProgramReveal from '../components/ProgramReveal';
 import Dashboard from '../components/Dashboard';
 import OneSignalProvider from '../components/OneSignalProvider';
+import SignIn from '../components/SignIn';
+import LinkAccount from '../components/LinkAccount';
+import { supabase } from '../lib/supabase';
+import { useStore } from '../lib/store';
+import { fetchAccount, linkAccount } from '../lib/authClient';
+import { hydrateAccount } from '../lib/hydrateAccount';
 
-type AppStep = 'loading' | 'onboarding' | 'reveal' | 'dashboard';
+// Flow: sign in (email code) → connect to a WELL account → app.
+//   • existing member on a device they already use: connected automatically
+//     with the access code this device remembers
+//   • existing member on a new device: enters their access code once
+//   • new member: quiz → name + access code → account created on the server
+type AppStep = 'loading' | 'signin' | 'link' | 'onboarding' | 'dashboard' | 'error';
 
 export default function Home() {
   const [step, setStep] = useState<AppStep>('loading');
+  const [email, setEmail] = useState<string | null>(null);
+
+  const resolve = useCallback(async () => {
+    setStep('loading');
+    const { data } = await supabase.auth.getSession();
+    if (!data?.session) { setStep('signin'); return; }
+    let acct: any;
+    try { acct = await fetchAccount(); } catch { setStep('error'); return; }
+    if (!acct.signedIn) { setStep('signin'); return; }
+    setEmail(acct.email || data.session.user?.email || null);
+
+    if (acct.linked) {
+      hydrateAccount(acct.user, acct.stats);
+      setStep(acct.user?.archetype_key || useStore.getState().archetypeKey ? 'dashboard' : 'onboarding');
+      return;
+    }
+    // Not connected yet — this device may already know their access code
+    const local = useStore.getState();
+    if (local.userId && local.accessCode) {
+      try {
+        const res = await linkAccount(local.accessCode);
+        hydrateAccount(res.user, res.stats);
+        setStep('dashboard');
+        return;
+      } catch { /* fall through to the link screen */ }
+    }
+    setStep('link');
+  }, []);
 
   useEffect(() => {
-    const timer = setTimeout(() => {
-      const stored = localStorage.getItem('bloom-storage');
-      if (!stored) {
-        setStep('onboarding');
-        return;
-      }
-      try {
-        const parsed = JSON.parse(stored);
-        const state = parsed?.state || {};
-        if (state.userId && state.archetypeKey) {
-          setStep('dashboard');
-        } else {
-          localStorage.removeItem('bloom-storage');
-          setStep('onboarding');
-        }
-      } catch {
-        setStep('onboarding');
-      }
-    }, 50);
-    return () => clearTimeout(timer);
-  }, []);
+    resolve();
+    const { data: sub } = supabase.auth.onAuthStateChange((event) => {
+      if (event === 'SIGNED_OUT') setStep('signin');
+    });
+    return () => { sub?.subscription?.unsubscribe(); };
+  }, [resolve]);
 
   if (step === 'loading') {
     return (
@@ -45,12 +68,35 @@ export default function Home() {
     );
   }
 
-  if (step === 'onboarding') {
-    return <Onboarding onComplete={() => setStep('reveal')} />;
+  if (step === 'error') {
+    return (
+      <div style={{ minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center', background: '#f7f3ed', fontFamily: 'DM Sans, sans-serif', padding: 20 }}>
+        <div style={{ textAlign: 'center', maxWidth: 320 }}>
+          <div style={{ fontSize: 40, marginBottom: 12 }}>📡</div>
+          <p style={{ fontSize: 14, color: '#666', lineHeight: 1.6 }}>Couldn’t reach WELL. Check your connection and try again.</p>
+          <button onClick={resolve} style={{ marginTop: 12, padding: '10px 20px', borderRadius: 99, border: 'none', background: '#2d5a2d', color: 'white', fontWeight: 600, cursor: 'pointer' }}>Try again</button>
+        </div>
+      </div>
+    );
   }
 
-  if (step === 'reveal') {
-    return <ProgramReveal onAccept={() => setStep('dashboard')} />;
+  if (step === 'signin') {
+    const existing = !!useStore.getState().userId;
+    return <SignIn existingMember={existing} onSignedIn={resolve} />;
+  }
+
+  if (step === 'link') {
+    return (
+      <LinkAccount
+        email={email}
+        onLinked={(res: any) => { hydrateAccount(res.user, res.stats); setStep('dashboard'); }}
+        onNew={() => setStep('onboarding')}
+      />
+    );
+  }
+
+  if (step === 'onboarding') {
+    return <Onboarding onComplete={() => setStep('dashboard')} />;
   }
 
   return (

@@ -92,16 +92,21 @@ export default function TabRoadmap({ onFeedback }) {
 
   async function vote(request) {
     if (!userId) return;
+    // One database call that adds/removes your vote and updates the count
+    const { data, error } = await supabase.rpc('toggle_feature_vote', { p_feature: request.id });
+    if (!error && data) {
+      setMyVotes(prev => data.voted ? [...prev.filter(id => id !== request.id), request.id] : prev.filter(id => id !== request.id));
+      setRequests(prev => prev.map(r => r.id === request.id ? { ...r, votes: data.votes } : r));
+      return;
+    }
+    // Fallback until the SQL is run
     const hasVoted = myVotes.includes(request.id);
-
     if (hasVoted) {
-      // Remove vote
       await supabase.from('feature_votes').delete().eq('user_id', userId).eq('feature_id', request.id);
       await supabase.from('feature_requests').update({ votes: Math.max(0, request.votes - 1) }).eq('id', request.id);
       setMyVotes(prev => prev.filter(id => id !== request.id));
       setRequests(prev => prev.map(r => r.id === request.id ? { ...r, votes: Math.max(0, r.votes - 1) } : r));
     } else {
-      // Add vote
       await supabase.from('feature_votes').insert({ user_id: userId, feature_id: request.id });
       await supabase.from('feature_requests').update({ votes: request.votes + 1 }).eq('id', request.id);
       setMyVotes(prev => [...prev, request.id]);

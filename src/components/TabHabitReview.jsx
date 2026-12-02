@@ -2,12 +2,13 @@
 
 import { useState } from 'react';
 import { useStore } from '../lib/store';
+import { useContent, BLURB_DEFAULTS } from '../lib/content';
 
 // ─── Science database ─────────────────────────────────────────────────────────
 // One entry per habit key. Any habit not listed shows a generic card.
 // Add entries here as you expand the program.
 
-const HABIT_SCIENCE = {
+export const HABIT_SCIENCE = {
   // Sleep
   phone_off_930: {
     why: 'Blue light from screens suppresses melatonin by up to 3 hours, delaying sleep onset and cutting REM sleep. Cutting screens 90 min before bed restores natural melatonin release.',
@@ -157,7 +158,11 @@ export default function TabHabitReview({ habits = [], customHabits = [] }) {
   const filtered   = filter === 'all' ? allHabits : allHabits.filter(h => h.category === filter);
 
   const selectedHabit   = allHabits.find(h => h.key === selected);
-  const selectedScience = selected ? HABIT_SCIENCE[selected] : null;
+  // Admin → Habit science edits sit on top of the originals
+  const overrides = useContent('habit_science', {});
+  const intro = useContent('science.intro', BLURB_DEFAULTS['science.intro']);
+  const scienceFor = (k) => (HABIT_SCIENCE[k] ? { ...HABIT_SCIENCE[k], ...(overrides[k] || {}) } : null);
+  const selectedScience = selected ? scienceFor(selected) : null;
 
   return (
     <div style={{ padding: '22px 26px', maxWidth: 900 }}>
@@ -166,7 +171,7 @@ export default function TabHabitReview({ habits = [], customHabits = [] }) {
           Your Habit Science
         </h1>
         <p style={{ fontSize: 13, color: '#888', lineHeight: 1.6, maxWidth: 600 }}>
-          Every habit in your program is backed by peer-reviewed research. Tap any card to read the science behind it — understanding <em>why</em> a habit works makes it 40% more likely to stick.
+          {intro}
         </p>
       </div>
 
@@ -193,7 +198,7 @@ export default function TabHabitReview({ habits = [], customHabits = [] }) {
       {/* Habit cards */}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))', gap: 12, marginBottom: 32 }}>
         {filtered.map(h => {
-          const sci = HABIT_SCIENCE[h.key];
+          const sci = scienceFor(h.key);
           const cat = CATEGORY_COLORS[h.category] || CATEGORY_COLORS.wellness;
           const done = completedToday.includes(h.key);
           return (

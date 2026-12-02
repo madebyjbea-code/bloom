@@ -5,13 +5,17 @@ import { useStore } from '../lib/store';
 import { supabase } from '../lib/supabase';
 
 // ── Default routine definitions (used as fallback if no customisation saved) ──
-const DEFAULT_ROUTINES = {
+// A step can carry `pillar` (+ `amount`): finishing that step on the timer
+// covers the pillar automatically — minutes for movement/mindfulness, litres
+// for water, a moment for connection (`connection: { kind, type }`).
+export const PILLAR_BADGE = { movement: '🏃', mindfulness: '🧘', water: '💧', connection: '🤝', sleep: '😴', nourish: '🥗' };
+export const DEFAULT_ROUTINES = {
   morning: {
     label: 'Morning Routine', icon: '🌅', color: '#d4a84a',
     steps: [
-      { id: 'm1', name: 'Wake & hydrate', duration: 5 },
+      { id: 'm1', name: 'Wake & hydrate', duration: 5, pillar: 'water', amount: 0.25 },
       { id: 'm2', name: 'Morning light outside', duration: 10 },
-      { id: 'm3', name: 'Breathwork or meditation', duration: 10 },
+      { id: 'm3', name: 'Breathwork or meditation', duration: 10, pillar: 'mindfulness' },
       { id: 'm4', name: 'Protein breakfast', duration: 15 },
       { id: 'm5', name: 'Review today\'s habits', duration: 5 },
     ],
@@ -21,7 +25,7 @@ const DEFAULT_ROUTINES = {
     steps: [
       { id: 'f1', name: 'Clear your space', duration: 5 },
       { id: 'f2', name: 'Deep work block', duration: 25 },
-      { id: 'f3', name: 'Short break — move', duration: 5 },
+      { id: 'f3', name: 'Short break — move', duration: 5, pillar: 'movement' },
       { id: 'f4', name: 'Deep work block', duration: 25 },
       { id: 'f5', name: 'Rest & reflect', duration: 5 },
     ],
@@ -30,18 +34,18 @@ const DEFAULT_ROUTINES = {
     label: 'Wind-Down', icon: '🌙', color: '#8a7a9e',
     steps: [
       { id: 'w1', name: 'Phone away', duration: 2 },
-      { id: 'w2', name: 'Light stretching', duration: 10 },
-      { id: 'w3', name: 'Journalling or reading', duration: 15 },
-      { id: 'w4', name: 'Breathwork', duration: 5 },
+      { id: 'w2', name: 'Light stretching', duration: 10, pillar: 'movement' },
+      { id: 'w3', name: 'Journalling or reading', duration: 15, pillar: 'connection', connection: { kind: 'self', type: 'journaling' } },
+      { id: 'w4', name: 'Breathwork', duration: 5, pillar: 'mindfulness' },
       { id: 'w5', name: 'Lights off', duration: 3 },
     ],
   },
   movement: {
     label: 'Movement Block', icon: '🏃', color: '#c4a882',
     steps: [
-      { id: 'mv1', name: 'Warm-up', duration: 5 },
-      { id: 'mv2', name: 'Main workout', duration: 30 },
-      { id: 'mv3', name: 'Cool-down & stretch', duration: 10 },
+      { id: 'mv1', name: 'Warm-up', duration: 5, pillar: 'movement' },
+      { id: 'mv2', name: 'Main workout', duration: 30, pillar: 'movement' },
+      { id: 'mv3', name: 'Cool-down & stretch', duration: 10, pillar: 'movement' },
     ],
   },
 };
@@ -265,6 +269,9 @@ export default function TabRoutines({
   coins, userId,
   toast,
   allHabits,
+  autoStart = null,          // { key, t } — Quick Start on Home: open this routine and start the timer
+  onAutoStartHandled,
+  onPillarProgress,          // (pillar, amount, step) — a pillar-tagged step was finished on the timer
 }) {
   const setStats = useStore(s => s.setStats);
 
@@ -332,7 +339,21 @@ export default function TabRoutines({
     localStorage.setItem('bloom-routine-log', JSON.stringify(updated));
   }
 
+  // Each run gets an id so a finished step is only credited once
+  const runIdRef = useRef(0);
+  const creditedRef = useRef(new Set());
+  function creditStep(key, idx) {
+    const step = getSteps(key)[idx];
+    if (!step?.pillar) return;
+    const id = `${runIdRef.current}|${key}|${idx}`;
+    if (creditedRef.current.has(id)) return;
+    creditedRef.current.add(id);
+    const amount = step.amount ?? (step.pillar === 'connection' ? 1 : step.duration);
+    onPillarProgress?.(step.pillar, amount, step);
+  }
+
   function startRoutine(key) {
+    runIdRef.current = Date.now();
     const steps = getSteps(key);
     setRoutine(key);
     setRStep(0);
@@ -341,6 +362,19 @@ export default function TabRoutines({
     setShowHabitChecklist(false);
     clearInterval(rTimer.current);
   }
+
+  // Quick Start: jump straight into the routine with the timer running,
+  // instead of landing on the routine list.
+  const [autoRun, setAutoRun] = useState(false);
+  useEffect(() => {
+    if (!autoStart?.key || !getSteps(autoStart.key).length) return;
+    startRoutine(autoStart.key);
+    setAutoRun(true);
+    onAutoStartHandled?.();
+  }, [autoStart?.t]);
+  useEffect(() => {
+    if (autoRun && routine && !rRunning) { setAutoRun(false); toggleTimer(); }
+  }, [autoRun, routine]);
 
   function toggleTimer() {
     if (rRunning) { clearInterval(rTimer.current); setRRunning(false); }
@@ -353,6 +387,7 @@ export default function TabRoutines({
             setRStep(s => {
               const steps = getSteps(routine);
               if (!steps) return s;
+              creditStep(routine, s); // finished on the timer → cover its pillar
               if (s + 1 < steps.length) {
                 setTimeout(() => setRSecs(steps[s + 1].duration * 60), 50);
                 toast?.(`✅ Next: ${steps[s + 1].name}`);
@@ -463,7 +498,7 @@ export default function TabRoutines({
                     {steps.map((s, i) => (
                       <div key={s.id || i} style={{ display:'flex', alignItems:'center', gap:8, fontSize:12, color:'#555' }}>
                         <div style={{ width:5, height:5, borderRadius:'50%', background:r.color, flexShrink:0 }}/>
-                        <span style={{ flex:1 }}>{s.name}</span>
+                        <span style={{ flex:1 }}>{s.name}{s.pillar && <span title={`Covers ${s.pillar}`} style={{ marginLeft:5, fontSize:11 }}>{PILLAR_BADGE[s.pillar]}</span>}</span>
                         <span style={{ color:'#aaa', fontSize:11 }}>{s.duration}m</span>
                       </div>
                     ))}
@@ -639,7 +674,7 @@ export default function TabRoutines({
                       <div style={{ width:24, height:24, borderRadius:'50%', background:i<rStep||showHabitChecklist?'#8aad8a':i===rStep?r?.color:'#e8e4de', display:'flex', alignItems:'center', justifyContent:'center', fontSize:11, color:i<=rStep||showHabitChecklist?'white':'#888', fontWeight:700, flexShrink:0 }}>
                         {i < rStep || showHabitChecklist ? '✓' : i + 1}
                       </div>
-                      <div style={{ flex:1 }}><div style={{ fontSize:13, fontWeight:500 }}>{s.name}</div><div style={{ fontSize:11, color:'#888' }}>{s.duration} min</div></div>
+                      <div style={{ flex:1 }}><div style={{ fontSize:13, fontWeight:500 }}>{s.name}{s.pillar && <span title={`Covers ${s.pillar}`} style={{ marginLeft:5, fontSize:11 }}>{PILLAR_BADGE[s.pillar]}</span>}</div><div style={{ fontSize:11, color:'#888' }}>{s.duration} min{s.pillar ? ` · counts toward ${s.pillar === 'water' ? 'hydration' : s.pillar}` : ''}</div></div>
                     </div>
                   ))}
                 </div>

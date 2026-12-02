@@ -20,6 +20,7 @@
 // natural rule stays consistent whichever engine parsed the meal.
 // ============================================================================
 
+import { getAppUser } from '../../../lib/serverAuth';
 import { NextRequest, NextResponse } from 'next/server';
 import { parseMeal, ParsedItem } from '../../../lib/mealParser';
 import { parseTakeout, TAKEOUT_WORDS, detectPortion, detectEaten, Portion } from '../../../lib/takeoutDishes';
@@ -87,6 +88,9 @@ const PORTIONS: Portion[] = ['small', 'regular', 'large', 'xl'];
 const num = (v: any, fallback: number | null) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : fallback);
 
 export async function POST(req: NextRequest) {
+  // Signed-in members only — this calls a paid AI API
+  const me = await getAppUser(req);
+  if (!me?.userId) return NextResponse.json({ error: 'Not signed in' }, { status: 401 });
   let body: any = {};
   try { body = await req.json(); } catch {}
   const text = String(body.text || '').trim();

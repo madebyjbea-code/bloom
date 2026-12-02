@@ -40,6 +40,8 @@ export type Goal = {
   consecutive_weeks_hit: number;
   graduation_threshold: number;
   created_at: string;
+  steps?: string[] | null;       // the goal's own small habits (pillar goals)
+  description?: string | null;
 };
 
 export type Task = {
@@ -126,8 +128,9 @@ export function getWeekStart(d: Date = new Date()): string {
   const day = date.getDay();
   const diff = (day === 0 ? -6 : 1) - day;
   date.setDate(date.getDate() + diff);
-  date.setHours(0, 0, 0, 0);
-  return date.toISOString().split('T')[0];
+  // Local calendar date (toISOString would shift to Sunday east of UTC, e.g. NL)
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}-${p(date.getMonth() + 1)}-${p(date.getDate())}`;
 }
 
 function addDays(dateStr: string, days: number): string {
@@ -148,18 +151,27 @@ export async function getGoals(userId: string): Promise<Goal[]> {
 export async function createGoal(userId: string, input: {
   name: string; emoji?: string; category?: string; weekly_target: number;
   due_date?: string | null; is_custom?: boolean; graduation_threshold?: number;
+  steps?: string[]; description?: string;
   linked_habit_key?: string; // set when this goal is re-proving a SPECIFIC existing
   // habit (e.g. a demoted habit getting a starting frequency) — ties it to that
   // habit from creation, not just at graduation like a brand-new goal would.
 }): Promise<Goal | null> {
   try {
-    const { data } = await supabase.from('goals').insert({
+    const row: Record<string, unknown> = {
       user_id: userId, name: input.name, emoji: input.emoji || '🎯',
       category: input.category || null, weekly_target: input.weekly_target,
       due_date: input.due_date || null, is_custom: input.is_custom ?? true,
       graduation_threshold: input.graduation_threshold ?? 6, state: 'goal',
       linked_habit_key: input.linked_habit_key || null,
-    }).select().single();
+    };
+    if (input.steps) row.steps = input.steps;
+    if (input.description) row.description = input.description;
+    let { data, error } = await supabase.from('goals').insert(row).select().single();
+    if (error && (input.steps || input.description)) {
+      // Columns not added yet (run sql/2026-11-24_goals.sql) — save without them
+      delete row.steps; delete row.description;
+      ({ data } = await supabase.from('goals').insert(row).select().single());
+    }
     return (data as Goal) || null;
   } catch { return null; }
 }
@@ -169,6 +181,22 @@ export async function logGoalInstance(goalId: string, userId: string, date?: str
     const { error } = await supabase.from('goal_logs').insert({ goal_id: goalId, user_id: userId, date: date || new Date().toISOString().split('T')[0] });
     return !error;
   } catch { return false; }
+}
+
+// All goal_logs for this user in one week: { goalId: [dates] }
+export async function getGoalLogsForWeek(userId: string, weekStart: string): Promise<Record<string, string[]>> {
+  try {
+    const weekEnd = addDays(weekStart, 6);
+    const { data } = await supabase.from('goal_logs').select('goal_id,date').eq('user_id', userId).gte('date', weekStart).lte('date', weekEnd);
+    const out: Record<string, string[]> = {};
+    (data || []).forEach((r: any) => { (out[r.goal_id] = out[r.goal_id] || []).push(r.date); });
+    return out;
+  } catch { return {}; }
+}
+
+export async function updateGoal(goalId: string, patch: Partial<Goal>): Promise<boolean> {
+  try { const { error } = await supabase.from('goals').update(patch).eq('id', goalId); return !error; }
+  catch { return false; }
 }
 
 export async function getGoalWeekCount(goalId: string, weekStart: string): Promise<number> {

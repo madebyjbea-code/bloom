@@ -35,6 +35,16 @@ function normaliseHabit(h) {
   };
 }
 
+// Plain time blocks — not habits, just protecting time for something.
+const BLOCK_PRESETS = [
+  { key: 'block_focus',   name: 'Focus work',      icon: '💻', duration: 60 },
+  { key: 'block_outside', name: 'Get outside',     icon: '🌳', duration: 15 },
+  { key: 'block_lunch',   name: 'Lunch break',     icon: '🥗', duration: 30 },
+  { key: 'block_rest',    name: 'Rest',            icon: '🛋️', duration: 20 },
+  { key: 'block_call',    name: 'Call someone',    icon: '📞', duration: 15 },
+  { key: 'block_admin',   name: 'Admin & errands', icon: '📋', duration: 30 },
+].map((b) => ({ ...b, planTime: '', kind: 'block', color: '#a89878' }));
+
 function normaliseRoutine(r) {
   if (!r || !r.key) return null;
   const duration = Number(r.duration) || (r.steps || []).reduce((a, s) => a + (Number(s.duration) || 0), 0) || 30;
@@ -50,6 +60,8 @@ export default function ScheduleSlotSuggester({
   calendarEvents = [],
   existingBlocks = [],
   calendarConnected = false,
+  presetTime = '',          // set when you tap an empty spot on the timeline
+  onClearPreset,
   onScheduled,
   onClose,
 }) {
@@ -59,16 +71,17 @@ export default function ScheduleSlotSuggester({
   }, [habits]);
   const routineItems = useMemo(() => (routines || []).map(normaliseRoutine).filter(Boolean), [routines]);
 
-  const [section, setSection] = useState(habitItems.length ? 'habits' : 'routines');
+  const [section, setSection] = useState(habitItems.length ? 'habits' : routineItems.length ? 'routines' : 'blocks');
+  const [customName, setCustomName] = useState('');
   const [selected, setSelected] = useState(null);
   const [duration, setDuration] = useState(15);
-  const [time, setTime] = useState('');
+  const [time, setTime] = useState(presetTime || '');
   const [addToGoogle, setAddToGoogle] = useState(true);
   const [saving, setSaving] = useState(false);
   const [lastAdded, setLastAdded] = useState(null);
 
   const isToday = date === localDateStr();
-  const list = section === 'habits' ? habitItems : routineItems;
+  const list = section === 'habits' ? habitItems : section === 'routines' ? routineItems : BLOCK_PRESETS;
 
   const scheduledByKey = useMemo(() => {
     const map = {};
@@ -102,7 +115,8 @@ export default function ScheduleSlotSuggester({
     // Default time: the program's planned time if still ahead, else first free suggestion (filled in below)
     const nowMins = new Date().getHours() * 60 + new Date().getMinutes();
     const planOk = item.planTime && (!isToday || timeToMinutes(item.planTime) > nowMins);
-    setTime(planOk ? item.planTime : '');
+    // A time tapped on the timeline wins over everything else
+    setTime(presetTime || (planOk ? item.planTime : ''));
   }
 
   // Fallback default: next quarter hour (today) or 9am (another day)
@@ -158,6 +172,8 @@ export default function ScheduleSlotSuggester({
     setLastAdded({ ...item, google });
     setSelected(null);
     setTime('');
+    setCustomName('');
+    if (onClearPreset) onClearPreset();
     if (onScheduled) onScheduled(item, google);
   }
 
@@ -178,6 +194,7 @@ export default function ScheduleSlotSuggester({
           {routineItems.length > 0 && (
             <button onClick={() => { setSection('routines'); setSelected(null); }} style={chip(section === 'routines')}>⏱ Routines</button>
           )}
+          <button onClick={() => { setSection('blocks'); setSelected(null); }} style={chip(section === 'blocks')}>🗓️ Time block</button>
         </div>
         {onClose && (
           <button onClick={onClose} style={{ background: 'transparent', border: 'none', color: '#888', fontSize: 12, fontWeight: 600, cursor: 'pointer', fontFamily: 'DM Sans, sans-serif' }}>
@@ -194,11 +211,28 @@ export default function ScheduleSlotSuggester({
           {lastAdded.google.attempted && !lastAdded.google.ok && (
             <div style={{ color: '#a07030', marginTop: 2 }}>
               {lastAdded.google.needsReconnect
-                ? 'Saved in Bloom, but Google Calendar needs permission — use “Reconnect” above.'
-                : 'Saved in Bloom, but Google Calendar didn’t accept it. It will still show here.'}
+                ? 'Saved in WELL, but Google Calendar needs permission — use “Reconnect” above.'
+                : 'Saved in WELL, but Google Calendar didn’t accept it. It will still show here.'}
             </div>
           )}
           <div style={{ color: '#6a8a6a', marginTop: 2 }}>Add another, or tap Done.</div>
+        </div>
+      )}
+
+      {presetTime && (
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, background: '#f0f7f0', border: '1px solid #cfe0cf', borderRadius: 10, padding: '8px 12px', fontSize: 12.5, color: '#3a6a3a' }}>
+          <span>📍 Adding at <strong>{formatTime12(presetTime)}</strong> — pick what goes there</span>
+          {onClearPreset && <button onClick={() => { onClearPreset(); setTime(''); }} style={{ background: 'none', border: 'none', color: '#5a7a5a', fontSize: 12, cursor: 'pointer', textDecoration: 'underline', fontFamily: 'DM Sans, sans-serif' }}>any time</button>}
+        </div>
+      )}
+
+      {section === 'blocks' && (
+        <div style={{ display: 'flex', gap: 6 }}>
+          <input value={customName} onChange={(e) => setCustomName(e.target.value)} placeholder="Name your own block, e.g. Gym, Study, School run"
+            onKeyDown={(e) => { if (e.key === 'Enter' && customName.trim()) pick({ key: `block_${customName.trim().toLowerCase().replace(/[^a-z0-9]+/g, '_')}`, name: customName.trim(), icon: '🗓️', duration: 30, planTime: '', kind: 'block', color: '#a89878' }); }}
+            style={{ flex: 1, minWidth: 0, padding: '8px 12px', borderRadius: 10, border: '1.5px solid #e8e4de', fontSize: 13, fontFamily: 'DM Sans, sans-serif' }} />
+          <button disabled={!customName.trim()} onClick={() => pick({ key: `block_${customName.trim().toLowerCase().replace(/[^a-z0-9]+/g, '_')}`, name: customName.trim(), icon: '🗓️', duration: 30, planTime: '', kind: 'block', color: '#a89878' })}
+            style={{ ...chip(false), opacity: customName.trim() ? 1 : 0.5 }}>Use</button>
         </div>
       )}
 

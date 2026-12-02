@@ -3,15 +3,16 @@
 //
 // CHANGES in this version:
 //  • OAuth now asks for calendar.events (write) as well as read — needed to put
-//    Bloom blocks onto Google Calendar. Reconnect once after deploying.
+//    WELL blocks onto Google Calendar. Reconnect once after deploying.
 //  • Google events default to "busy" (Google omits `transparency` for busy
 //    events, so the old check marked almost everything as free).
 //  • All-day events are flagged and never block time.
 //  • createCalendarEvent / deleteCalendarEvent go through /api/calendar/schedule-event
 //    so the token refresh + secret stay on the server.
 //  • findFreeSlots returns LOCAL times (was UTC — 2h off in the Netherlands),
-//    can also avoid Bloom blocks, and skips times already past today.
+//    can also avoid WELL blocks, and skips times already past today.
 
+import { authFetch } from './authClient';
 import { supabase } from './supabase';
 
 export type CalendarType = 'google' | 'ical';
@@ -62,8 +63,8 @@ export async function getGoogleCalendarEvents(
   endDate: string
 ): Promise<CalendarEvent[] | null> {
   try {
-    const res = await fetch(
-      `/api/calendar/events?userId=${userId}&startDate=${startDate}&endDate=${endDate}`
+    const res = await authFetch(
+      `/api/calendar/events?startDate=${startDate}&endDate=${endDate}`
     );
 
     if (!res.ok) {
@@ -104,10 +105,10 @@ export async function createCalendarEvent(
   try {
     const timeZone =
       typeof Intl !== 'undefined' ? Intl.DateTimeFormat().resolvedOptions().timeZone : 'Europe/Amsterdam';
-    const res = await fetch('/api/calendar/schedule-event', {
+    const res = await authFetch('/api/calendar/schedule-event', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ userId, title, date, startTime, durationMinutes, timeZone }),
+      body: JSON.stringify({ title, date, startTime, durationMinutes, timeZone }),
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
@@ -121,8 +122,8 @@ export async function createCalendarEvent(
 
 export async function deleteCalendarEvent(userId: string, eventId: string): Promise<boolean> {
   try {
-    const res = await fetch(
-      `/api/calendar/schedule-event?userId=${encodeURIComponent(userId)}&eventId=${encodeURIComponent(eventId)}`,
+    const res = await authFetch(
+      `/api/calendar/schedule-event?eventId=${encodeURIComponent(eventId)}`,
       { method: 'DELETE' }
     );
     return res.ok;
@@ -235,6 +236,33 @@ export async function getICalEvents(
 // CALENDAR CONNECTION STATUS
 // ============================================================================
 
+// Disconnect: tell Google to revoke WELL's access, then forget the tokens and
+// any iCal link. Required so people can withdraw calendar access from inside
+// the app (Google API User Data Policy), not only from their Google account.
+export async function disconnectCalendar(userId: string): Promise<boolean> {
+  try {
+    const { data } = await supabase.from('users')
+      .select('google_calendar_token, google_calendar_refresh_token').eq('id', userId).single();
+    const token = data?.google_calendar_refresh_token || data?.google_calendar_token;
+    if (token) {
+      try {
+        await fetch(`https://oauth2.googleapis.com/revoke?token=${encodeURIComponent(token)}`, {
+          method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        });
+      } catch { /* still clear our copy below */ }
+    }
+    const { error } = await supabase.from('users').update({
+      calendar_connected: false,
+      google_calendar_token: null,
+      google_calendar_refresh_token: null,
+      calendar_ical_url: null,
+    }).eq('id', userId);
+    return !error;
+  } catch {
+    return false;
+  }
+}
+
 export async function getCalendarConfig(userId: string): Promise<{ type: CalendarType; connected: boolean } | null> {
   try {
     const { data: user } = await supabase
@@ -330,7 +358,7 @@ export function findFreeSlots(
   calendarEvents: CalendarEvent[],
   chronotype: string,
   durationMinutes: number = 30,
-  extraBusy: Array<{ start: string; end: string }> = [] // local HH:MM ranges, e.g. Bloom blocks
+  extraBusy: Array<{ start: string; end: string }> = [] // local HH:MM ranges, e.g. WELL blocks
 ): Array<{ start: string; end: string; preference: string }> {
   const key = String(chronotype || 'bear').toLowerCase() as keyof typeof CHRONOTYPE_PREFERENCES;
   const preferences = CHRONOTYPE_PREFERENCES[key] || CHRONOTYPE_PREFERENCES.bear;

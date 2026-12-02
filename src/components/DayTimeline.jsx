@@ -1,9 +1,9 @@
 'use client';
 
-// Time-blocked view of one day: Google Calendar events + Bloom habit/routine blocks.
+// Time-blocked view of one day: Google Calendar events + WELL habit/routine blocks.
 // Pure display component — all data comes in through props.
 
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { localDateStr, timeToMinutes, minutesToTime, formatTime12 } from '../lib/scheduleStorage';
 
 const PX_PER_MIN = 1; // 60px per hour
@@ -53,8 +53,9 @@ function layout(items) {
   return out;
 }
 
-export default function DayTimeline({ date, events = [], blocks = [], onToggle, onRemove, maxHeight = 460 }) {
+export default function DayTimeline({ date, events = [], blocks = [], onToggle, onRemove, onSlotClick, maxHeight = 460 }) {
   const scrollRef = useRef(null);
+  const [hoverMins, setHoverMins] = useState(null);
   const isToday = date === localDateStr();
 
   const allDay = events.filter((e) => e.allDay);
@@ -86,6 +87,13 @@ export default function DayTimeline({ date, events = [], blocks = [], onToggle, 
 
   const now = new Date();
   const nowMins = now.getHours() * 60 + now.getMinutes();
+
+  // Tapping empty space on the timeline → that time, snapped to 15 minutes
+  const minsAt = (e) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const raw = startHour * 60 + (e.clientY - rect.top) / PX_PER_MIN;
+    return Math.max(startHour * 60, Math.min(endHour * 60 - 15, Math.floor(raw / 15) * 15));
+  };
 
   // Scroll to "now" (today) or the first planned thing
   useEffect(() => {
@@ -127,8 +135,17 @@ export default function DayTimeline({ date, events = [], blocks = [], onToggle, 
             </div>
           )}
 
-          {/* Blocks */}
-          <div style={{ position: 'absolute', left: 54, right: 10, top: 0, bottom: 0 }}>
+          {/* Blocks — empty space is tappable to add something at that time */}
+          <div
+            onClick={onSlotClick ? (e) => { if (e.target === e.currentTarget) onSlotClick(minutesToTime(minsAt(e))); } : undefined}
+            onMouseMove={onSlotClick ? (e) => setHoverMins(e.target === e.currentTarget ? minsAt(e) : null) : undefined}
+            onMouseLeave={onSlotClick ? () => setHoverMins(null) : undefined}
+            style={{ position: 'absolute', left: 54, right: 10, top: 0, bottom: 0, cursor: onSlotClick ? 'copy' : 'default' }}>
+            {onSlotClick && hoverMins != null && (
+              <div style={{ position: 'absolute', left: 0, right: 0, top: top(hoverMins), height: 15 * PX_PER_MIN, border: '1.5px dashed #8aad8a', borderRadius: 6, background: 'rgba(138,173,138,0.12)', fontSize: 10, fontWeight: 600, color: '#3a6a3a', padding: '0 6px', display: 'flex', alignItems: 'center', pointerEvents: 'none', boxSizing: 'border-box' }}>
+                ＋ {formatTime12(minutesToTime(hoverMins))}
+              </div>
+            )}
             {items.map((it) => {
               const height = Math.max(22, (it.end - it.start) * PX_PER_MIN - 2);
               const widthPct = 100 / (it.lanes || 1);
@@ -192,7 +209,7 @@ export default function DayTimeline({ date, events = [], blocks = [], onToggle, 
 
           {items.length === 0 && (
             <div style={{ position: 'absolute', left: 54, right: 10, top: top(Math.max(startHour * 60, (isToday ? nowMins : 9 * 60))) + 10, textAlign: 'center', fontSize: 12, color: '#b0a898', pointerEvents: 'none' }}>
-              Nothing planned yet — add a habit or routine and it appears here.
+              {onSlotClick ? 'Tap any time to add a habit, routine or block.' : 'Nothing planned yet — add a habit or routine and it appears here.'}
             </div>
           )}
         </div>

@@ -4,6 +4,7 @@ import { useState, useEffect } from 'react';
 import { useStore } from '../lib/store';
 import {
   getWeekStartStr,
+  weekDayKeys,
   getWeeklySleepSummary,
   getWeeklyNutritionSummary,
   getWeeklyHabitSummary,
@@ -12,6 +13,8 @@ import {
   REFLECTION_DAY_OPTIONS,
 } from '../lib/weeklyReflection';
 import { supabase } from '../lib/supabase';
+import { getConnectionsByDay, CONNECTION_OPTIONS, describeConnection } from '../lib/connection';
+import { getMinimums } from '../lib/pillars';
 
 // ── Mini components ─────────────────────────────────────────────────────────
 
@@ -104,7 +107,7 @@ function ScheduleSetup({ onDone }) {
         Your weekly reflection
       </h2>
       <p style={{ fontSize: 14, color: '#888', lineHeight: 1.6, marginBottom: 24, maxWidth: 320, margin: '0 auto 24px' }}>
-        Once a week, Bloom will pull together your sleep, nutrition, habits, and more into a personal insight summary. When works best for you?
+        Once a week, WELL will pull together your sleep, nutrition, habits, and more into a personal insight summary. When works best for you?
       </p>
       <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginBottom: 24 }}>
         {REFLECTION_DAY_OPTIONS.map((opt, i) => (
@@ -134,7 +137,13 @@ function ScheduleSetup({ onDone }) {
 
 // ── Main modal ────────────────────────────────────────────────────────────────
 
-export default function WeeklyReflectionModal({ onClose, onSaved, showScheduleSetup = false, manualStats = {} }) {
+// weekStartOverride: which Mon–Sun week to reflect on (Dashboard passes the
+// overdue week when the prompt fires late, e.g. Monday for last week).
+// mode: 'reflect' (summary + prompts + save) or 'view' (Progress — summary for
+// any week, browse back with the arrows, no prompts unless you choose to write).
+export default function WeeklyReflectionModal({ onClose, onSaved, onScheduleSet, showScheduleSetup = false, manualStats = {}, weekStartOverride = null, mode: initialMode = 'reflect' }) {
+  const [mode, setMode] = useState(initialMode);
+  const [viewWeek, setViewWeek] = useState(weekStartOverride || getWeekStartStr());
   const userId       = useStore(s => s.userId);
   const habits       = useStore(s => s.habits);
   const customHabits = useStore(s => s.customHabits);
@@ -154,10 +163,22 @@ export default function WeeklyReflectionModal({ onClose, onSaved, showScheduleSe
   useEffect(() => {
     if (phase !== 'loading') return;
     loadData();
-  }, [phase]);
+  }, [phase, viewWeek]);
+
+  const currentWeek = getWeekStartStr();
+  function shiftWeek(dir) {
+    const d = new Date(`${viewWeek}T12:00:00`);
+    d.setDate(d.getDate() + dir * 7);
+    const next = getWeekStartStr(d);
+    if (next > currentWeek) return;
+    setViewWeek(next);
+    setPhase('loading');
+  }
+  // A reflection already written for the week being viewed (saved on device)
+  const savedRefl = (() => { try { return JSON.parse(localStorage.getItem('bloom-reflections') || '{}')[weekStart] || null; } catch { return null; } })();
 
   async function loadData() {
-    const ws = getWeekStartStr();
+    const ws = viewWeek;
     setWeekStart(ws);
 
     const allHabits = [...habits, ...customHabits];
@@ -166,7 +187,7 @@ export default function WeeklyReflectionModal({ onClose, onSaved, showScheduleSe
     let habitLogs = [];
     if (userId) {
       try {
-        const weekEnd = new Date(ws);
+        const weekEnd = new Date(`${ws}T12:00:00`);
         weekEnd.setDate(weekEnd.getDate() + 7);
         const weekEndStr = weekEnd.toISOString().split('T')[0];
 
@@ -211,10 +232,35 @@ export default function WeeklyReflectionModal({ onClose, onSaved, showScheduleSe
     ]);
 
     const habitData    = getWeeklyHabitSummary(habitLogs);
-    const badHabitData = getWeeklyBadHabitSummary(badHabits, ws);
+    const badHabitData = await getWeeklyBadHabitSummary(userId, badHabits, ws);
+
+    // Connection moments this week
+    const connByDay = getConnectionsByDay();
+    const connDays = weekDayKeys(ws).map((d) => connByDay[d] || []);
+    const connEntries = connDays.flat();
+    const connection = {
+      daysCovered: connDays.filter((d) => d.length > 0).length,
+      others: connEntries.filter((e) => e.kind === 'others').length,
+      self: connEntries.filter((e) => e.kind === 'self').length,
+      recent: connEntries.slice(-4).reverse(),
+    };
+    // Six pillars: days each was covered this week (out of 7)
+    const sleepDays = new Set((sleepData.entries || [])
+      .filter((e) => (new Date(e.wake_time) - new Date(e.bedtime)) / 3600000 >= getMinimums().sleep)
+      .map((e) => String(e.logged_at).slice(0, 10))).size;
+    const pillars = [
+      { key: 'sleep',       emoji: '😴', label: 'Sleep',       days: Math.min(7, sleepDays),                       target: '6h+' },
+      { key: 'movement',    emoji: '🏃', label: 'Movement',    days: weeklyManualStats.daysHitMovement,           target: '15 min' },
+      { key: 'nourish',     emoji: '🥗', label: 'Nourish',     days: nutritionData.daysLogged || 0,               target: 'a meal logged' },
+      { key: 'mindfulness', emoji: '🧘', label: 'Mindfulness', days: weeklyManualStats.daysHitMindfulness,        target: '10 min' },
+      { key: 'water',       emoji: '💧', label: 'Hydration',   days: weeklyManualStats.daysHitWater,              target: '2.5 L' },
+      { key: 'connection',  emoji: '🤝', label: 'Connection',  days: connection.daysCovered,                       target: '1 moment' },
+    ];
 
     setData({
       weekStart: ws,
+      connection,
+      pillars,
       sleep: sleepData,
       habits: habitData,
       nutrition: nutritionData,
@@ -224,87 +270,61 @@ export default function WeeklyReflectionModal({ onClose, onSaved, showScheduleSe
     setPhase('summary');
   }
 
-  // Read all logged daily stats for the week from localStorage
-  // bloom-daily-stats only stores one day, but bloom-daily-stats-log stores history
+  // Week's water / mindfulness / movement from the date-keyed daily log
+  // (bloom-daily-stats-log). Today's live numbers are merged in in case the
+  // log hasn't caught up. daysHit* = days that actually reached the target.
   function readWeeklyManualStats(ws) {
-    const days = Array.from({ length: 7 }, (_, i) => {
-      const d = new Date(ws);
-      d.setDate(d.getDate() + i);
-      return d.toISOString().split('T')[0];
-    });
-
-    let totalWater = 0, totalMindfulness = 0, totalMovement = 0;
-    let daysWithWater = 0, daysWithMindfulness = 0, daysWithMovement = 0;
-
-    // Check bloom-daily-stats-log (keyed by date) first
-    try {
-      const log = JSON.parse(localStorage.getItem('bloom-daily-stats-log') || '{}');
-      for (const day of days) {
-        const d = log[day];
-        if (!d) continue;
-        if (d.water)       { totalWater       += Number(d.water);       daysWithWater++;       }
-        if (d.mindfulness) { totalMindfulness += Number(d.mindfulness); daysWithMindfulness++; }
-        if (d.movement)    { totalMovement    += Number(d.movement);    daysWithMovement++;    }
-      }
-    } catch {}
-
-    // Also read bloom-daily-stats directly (today only, single-day store)
-    // This is the primary source before bloom-daily-stats-log builds up history
+    const days = weekDayKeys(ws);
+    let log = {};
+    try { log = JSON.parse(localStorage.getItem('bloom-daily-stats-log') || '{}'); } catch {}
     const today = new Date().toISOString().split('T')[0];
     if (days.includes(today)) {
-      try {
-        const todayRaw = JSON.parse(localStorage.getItem('bloom-daily-stats') || '{}');
-        // Only use if it's actually today's data
-        if (todayRaw.date === today) {
-          if (Number(todayRaw.water)       > 0 && daysWithWater       === 0) { totalWater       += Number(todayRaw.water);       daysWithWater++;       }
-          if (Number(todayRaw.mindfulness) > 0 && daysWithMindfulness === 0) { totalMindfulness += Number(todayRaw.mindfulness); daysWithMindfulness++; }
-          if (Number(todayRaw.movement)    > 0 && daysWithMovement    === 0) { totalMovement    += Number(todayRaw.movement);    daysWithMovement++;    }
-        }
-      } catch {}
-      // Also merge manualStats prop as final fallback
-      if (manualStats.water       && Number(manualStats.water)       > 0 && daysWithWater       === 0) { totalWater       += Number(manualStats.water);       daysWithWater++;       }
-      if (manualStats.mindfulness && Number(manualStats.mindfulness) > 0 && daysWithMindfulness === 0) { totalMindfulness += Number(manualStats.mindfulness); daysWithMindfulness++; }
-      if (manualStats.movement    && Number(manualStats.movement)    > 0 && daysWithMovement    === 0) { totalMovement    += Number(manualStats.movement);    daysWithMovement++;    }
+      let live = {};
+      try { const raw = JSON.parse(localStorage.getItem('bloom-daily-stats') || '{}'); if (raw.date === today) live = raw; } catch {}
+      const merged = { ...(log[today] || {}) };
+      for (const k of ['water', 'mindfulness', 'movement']) {
+        merged[k] = Math.max(Number(merged[k] || 0), Number(live[k] || 0), Number(manualStats[k] || 0));
+      }
+      log = { ...log, [today]: merged };
     }
-
+    const mins = getMinimums();
+    const TARGET = { water: mins.water, mindfulness: mins.mindfulness, movement: mins.movement };
+    const stat = (k) => {
+      const vals = days.map((d) => Number(log[d]?.[k] || 0));
+      const logged = vals.filter((v) => v > 0);
+      return {
+        avg: logged.length ? logged.reduce((a, b) => a + b, 0) / logged.length : null,
+        daysLogged: logged.length,
+        daysHit: vals.filter((v) => v >= TARGET[k]).length,
+      };
+    };
+    const w = stat('water'), mi = stat('mindfulness'), mo = stat('movement');
     return {
-      avgWaterL:       daysWithWater       ? Math.round((totalWater       / daysWithWater)       * 10) / 10 : null,
-      avgMindfulMin:   daysWithMindfulness ? Math.round(totalMindfulness  / daysWithMindfulness)           : null,
-      avgMovementMin:  daysWithMovement    ? Math.round(totalMovement     / daysWithMovement)              : null,
-      daysWithWater,
-      daysWithMindfulness,
-      daysWithMovement,
-      // Pct of days hitting targets (2.5L water, 10min mindful, 15min movement)
-      waterTargetPct:       daysWithWater       ? Math.round((Array.from({ length: 7 }, (_, i) => {
-        const d = new Date(ws); d.setDate(d.getDate() + i);
-        try {
-          const log = JSON.parse(localStorage.getItem('bloom-daily-stats-log') || '{}');
-          return (log[d.toISOString().split('T')[0]]?.water || 0) >= 2.5 ? 1 : 0;
-        } catch { return 0; }
-      }).reduce((a, b) => a + b, 0) / 7) * 100) : 0,
-      mindfulTargetPct: daysWithMindfulness ? Math.round((Array.from({ length: 7 }, (_, i) => {
-        const d = new Date(ws); d.setDate(d.getDate() + i);
-        try {
-          const log = JSON.parse(localStorage.getItem('bloom-daily-stats-log') || '{}');
-          return (log[d.toISOString().split('T')[0]]?.mindfulness || 0) >= 10 ? 1 : 0;
-        } catch { return 0; }
-      }).reduce((a, b) => a + b, 0) / 7) * 100) : 0,
-      movementTargetPct: daysWithMovement ? Math.round((Array.from({ length: 7 }, (_, i) => {
-        const d = new Date(ws); d.setDate(d.getDate() + i);
-        try {
-          const log = JSON.parse(localStorage.getItem('bloom-daily-stats-log') || '{}');
-          return (log[d.toISOString().split('T')[0]]?.movement || 0) >= 15 ? 1 : 0;
-        } catch { return 0; }
-      }).reduce((a, b) => a + b, 0) / 7) * 100) : 0,
+      avgWaterL:      w.avg  == null ? null : Math.round(w.avg * 10) / 10,
+      avgMindfulMin:  mi.avg == null ? null : Math.round(mi.avg),
+      avgMovementMin: mo.avg == null ? null : Math.round(mo.avg),
+      daysWithWater: w.daysLogged, daysWithMindfulness: mi.daysLogged, daysWithMovement: mo.daysLogged,
+      daysHitWater: w.daysHit, daysHitMindfulness: mi.daysHit, daysHitMovement: mo.daysHit,
+      waterTargetPct: Math.round((w.daysHit / 7) * 100),
+      mindfulTargetPct: Math.round((mi.daysHit / 7) * 100),
+      movementTargetPct: Math.round((mo.daysHit / 7) * 100),
     };
   }
 
   async function submit() {
     setSaving(true);
-    await saveWeeklyReflection(userId, weekStart, data, { whatWorked, whatChallenging, intention, energyRating });
-    try { localStorage.setItem('bloom-last-reflection-week', weekStart); } catch {}
+    const answers = { whatWorked, whatChallenging, intention, energyRating };
+    const ok = userId ? await saveWeeklyReflection(userId, weekStart, data, answers) : false;
+    // Always keep a copy on this device, so nothing typed is lost if the
+    // cloud save fails (e.g. the weekly_reflections migration hasn't run).
+    try {
+      const local = JSON.parse(localStorage.getItem('bloom-reflections') || '{}');
+      local[weekStart] = { ...answers, savedAt: new Date().toISOString(), synced: ok };
+      localStorage.setItem('bloom-reflections', JSON.stringify(local));
+      localStorage.setItem('bloom-last-reflection-week', weekStart);
+    } catch {}
     setSaving(false);
-    onSaved?.();
+    onSaved?.(ok);
     onClose();
   }
 
@@ -327,7 +347,7 @@ export default function WeeklyReflectionModal({ onClose, onSaved, showScheduleSe
 
         {/* ── Schedule setup ──────────────────────────────────────── */}
         {phase === 'setup' && (
-          <ScheduleSetup onDone={() => setPhase('loading')} />
+          <ScheduleSetup onDone={() => { onScheduleSet?.(); setPhase('loading'); }} />
         )}
 
         {/* ── Loading ─────────────────────────────────────────────── */}
@@ -342,13 +362,36 @@ export default function WeeklyReflectionModal({ onClose, onSaved, showScheduleSe
         {phase === 'summary' && data && (
           <>
             {/* Header */}
-            <div style={{ marginBottom: 24 }}>
+            <div style={{ marginBottom: 20, paddingRight: 36 }}>
               <h2 style={{ fontFamily: 'Instrument Serif, serif', fontSize: 26, color: '#1a1a1a', margin: '0 0 4px' }}>
-                Your week in review ✨
+                {mode === 'view' ? 'Your progress 📊' : 'Your week in review ✨'}
               </h2>
-              <p style={{ fontSize: 13, color: '#aaa', margin: 0 }}>
-                Week of {new Date(weekStart + 'T12:00:00').toLocaleDateString('en-GB', { day: 'numeric', month: 'long' })}
-              </p>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                {mode === 'view' && <button onClick={() => shiftWeek(-1)} aria-label="Previous week" style={weekBtn}>‹</button>}
+                <p style={{ fontSize: 13, color: '#aaa', margin: 0 }}>
+                  {weekStart === currentWeek ? 'This week · ' : ''}Week of {new Date(weekStart + 'T12:00:00').toLocaleDateString('en-GB', { day: 'numeric', month: 'long' })}
+                </p>
+                {mode === 'view' && <button onClick={() => shiftWeek(1)} disabled={weekStart >= currentWeek} aria-label="Next week" style={{ ...weekBtn, opacity: weekStart >= currentWeek ? 0.3 : 1 }}>›</button>}
+              </div>
+            </div>
+
+            {/* ── Six pillars at a glance ─────────────────────────── */}
+            <div style={{ background: 'white', border: '1.5px solid #b5ceb5', borderRadius: 20, padding: 20, marginBottom: 16 }}>
+              <SectionHeader emoji="🌿" title="Six pillars" color="#3a6a3a" />
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                {data.pillars.map((p) => (
+                  <div key={p.key} style={{ display: 'grid', gridTemplateColumns: '120px 1fr 40px', alignItems: 'center', gap: 10 }}>
+                    <span style={{ fontSize: 13, color: '#2a2a2a' }}>{p.emoji} {p.label}</span>
+                    <div style={{ display: 'flex', gap: 3 }}>
+                      {Array.from({ length: 7 }, (_, i) => (
+                        <span key={i} style={{ flex: 1, height: 10, borderRadius: 4, background: i < p.days ? '#8aad8a' : '#f0ede8' }} />
+                      ))}
+                    </div>
+                    <span style={{ fontSize: 12, fontWeight: 700, color: p.days >= 5 ? '#3a6a3a' : '#888', textAlign: 'right' }}>{p.days}/7</span>
+                  </div>
+                ))}
+              </div>
+              <div style={{ fontSize: 11, color: '#aaa', marginTop: 10 }}>Days each pillar was covered · targets: {data.pillars.map((p) => `${p.label.toLowerCase()} ${p.target}`).join(', ')}</div>
             </div>
 
             {/* ── 1. Sleep ────────────────────────────────────────── */}
@@ -435,8 +478,8 @@ export default function WeeklyReflectionModal({ onClose, onSaved, showScheduleSe
                     <PillarChip
                       emoji="🎯"
                       label="Days hitting 15min"
-                      value={`${data.manualStats.daysWithMovement}/7`}
-                      color={data.manualStats.daysWithMovement >= 5 ? '#8aad8a' : '#c47a5a'}
+                      value={`${data.manualStats.daysHitMovement}/7`}
+                      color={data.manualStats.daysHitMovement >= 5 ? '#8aad8a' : '#c47a5a'}
                     />
                   </div>
                   <BarRow label="Movement habits this week" pct={data.habits.movementPct} color="#c4a882" />
@@ -456,8 +499,8 @@ export default function WeeklyReflectionModal({ onClose, onSaved, showScheduleSe
                     <PillarChip
                       emoji="🎯"
                       label="Days hitting 10min"
-                      value={`${data.manualStats.daysWithMindfulness}/7`}
-                      color={data.manualStats.daysWithMindfulness >= 5 ? '#8aad8a' : '#c47a5a'}
+                      value={`${data.manualStats.daysHitMindfulness}/7`}
+                      color={data.manualStats.daysHitMindfulness >= 5 ? '#8aad8a' : '#c47a5a'}
                     />
                   </div>
                   <BarRow label="Mindfulness habits this week" pct={data.habits.mindfulnessPct} color="#8a7a9e" />
@@ -476,8 +519,8 @@ export default function WeeklyReflectionModal({ onClose, onSaved, showScheduleSe
                   <PillarChip
                     emoji="🎯"
                     label="Days hitting 2.5L"
-                    value={`${data.manualStats.daysWithWater}/7`}
-                    color={data.manualStats.daysWithWater >= 5 ? '#8aad8a' : '#c47a5a'}
+                    value={`${data.manualStats.daysHitWater}/7`}
+                    color={data.manualStats.daysHitWater >= 5 ? '#8aad8a' : '#c47a5a'}
                   />
                 </div>
               )}
@@ -523,6 +566,43 @@ export default function WeeklyReflectionModal({ onClose, onSaved, showScheduleSe
               </div>
             )}
 
+            {/* ── Connection ───────────────────────────────────────── */}
+            <div style={{ background: 'white', border: '1.5px solid #e8e4de', borderRadius: 20, padding: 20, marginBottom: 16 }}>
+              <SectionHeader emoji="🤝" title="Connection" color="#c47a5a" />
+              {data.connection.others + data.connection.self === 0 ? (
+                <div style={{ fontSize: 13, color: '#bbb', fontStyle: 'italic' }}>No connection moments logged this week — tap the Connection card on Home.</div>
+              ) : (
+                <>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 10, marginBottom: 12 }}>
+                    <PillarChip emoji="📅" label="Days covered" value={`${data.connection.daysCovered}/7`} color={data.connection.daysCovered >= 5 ? '#8aad8a' : '#c47a5a'} />
+                    <PillarChip emoji={CONNECTION_OPTIONS.others.emoji} label="With others" value={data.connection.others} color={CONNECTION_OPTIONS.others.color} />
+                    <PillarChip emoji={CONNECTION_OPTIONS.self.emoji} label="With yourself" value={data.connection.self} color={CONNECTION_OPTIONS.self.color} />
+                  </div>
+                  <div>{data.connection.recent.map((e) => { const d = describeConnection(e); return <PillTag key={e.id} label={`${d.emoji} ${d.label}`} />; })}</div>
+                </>
+              )}
+            </div>
+
+            {/* ── Progress mode: show the saved reflection, or offer to write one ── */}
+            {mode === 'view' && (
+              <div style={{ background: 'white', border: '1.5px solid #b5ceb5', borderRadius: 20, padding: 20, marginBottom: 8 }}>
+                <SectionHeader emoji="💭" title="Your reflection" color="#3a6a3a" />
+                {savedRefl ? (
+                  <div style={{ fontSize: 13, color: '#444', lineHeight: 1.6 }}>
+                    {savedRefl.whatWorked && <p style={{ margin: '0 0 8px' }}><strong>What supported you:</strong> {savedRefl.whatWorked}</p>}
+                    {savedRefl.whatChallenging && <p style={{ margin: '0 0 8px' }}><strong>What got in the way:</strong> {savedRefl.whatChallenging}</p>}
+                    {savedRefl.intention && <p style={{ margin: '0 0 8px' }}><strong>Focus next:</strong> {savedRefl.intention}</p>}
+                    <p style={{ margin: 0, color: '#888' }}>Energy: {savedRefl.energyRating}/5</p>
+                  </div>
+                ) : (
+                  <button onClick={() => setMode('reflect')} style={{ width: '100%', padding: 12, borderRadius: 12, border: '1.5px solid #b5ceb5', background: '#f3f8f3', color: '#3a6a3a', fontSize: 13, fontWeight: 600, cursor: 'pointer', fontFamily: 'DM Sans, sans-serif' }}>
+                    ✍️ Write a reflection for this week
+                  </button>
+                )}
+              </div>
+            )}
+
+            {mode === 'reflect' && <>
             {/* ── Reflection prompts ────────────────────────────────── */}
             <div style={{ background: 'white', border: '1.5px solid #b5ceb5', borderRadius: 20, padding: 20, marginBottom: 20 }}>
               <SectionHeader emoji="💭" title="Reflect" color="#3a6a3a" />
@@ -580,9 +660,12 @@ export default function WeeklyReflectionModal({ onClose, onSaved, showScheduleSe
             >
               {saving ? 'Saving…' : 'Save reflection ✨'}
             </button>
+            </>}
           </>
         )}
       </div>
     </div>
   );
 }
+
+const weekBtn = { width: 28, height: 28, borderRadius: '50%', border: '1.5px solid #e8e4de', background: 'white', cursor: 'pointer', fontSize: 16, color: '#5a7a5a', lineHeight: 1, padding: 0 };

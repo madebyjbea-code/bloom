@@ -1,9 +1,10 @@
 // src/app/api/calendar/schedule-event/route.ts
-// Creates (POST) or deletes (DELETE) a Bloom block on the user's Google Calendar.
+// Creates (POST) or deletes (DELETE) a WELL block on the user's Google Calendar.
 // Runs on the server so the client secret + token refresh stay private.
 
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
+import { getAppUser } from '../../../../lib/serverAuth';
 
 const supabase = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_URL || '',
@@ -74,15 +75,18 @@ function addMinutes(date: string, time: string, minutes: number) {
 
 export async function POST(request: NextRequest) {
   try {
-    const { userId, title, date, startTime, durationMinutes, timeZone } = await request.json();
-    if (!userId || !title || !date || !startTime) {
+    const me = await getAppUser(request);
+    if (!me?.userId) return NextResponse.json({ error: 'Not signed in' }, { status: 401 });
+    const userId = me.userId;
+    const { title, date, startTime, durationMinutes, timeZone } = await request.json();
+    if (!title || !date || !startTime) {
       return NextResponse.json({ error: 'Missing fields' }, { status: 400 });
     }
 
     const tz = timeZone || 'Europe/Amsterdam';
     const body = {
       summary: title,
-      description: 'Planned in Bloom 🌿',
+      description: 'Planned in WELL 🌿',
       start: { dateTime: `${date}T${startTime}:00`, timeZone: tz },
       end: { dateTime: addMinutes(date, startTime, Number(durationMinutes) || 30), timeZone: tz },
       colorId: '2', // sage green
@@ -103,7 +107,7 @@ export async function POST(request: NextRequest) {
       const detail = await res.text();
       console.error('Create event denied:', res.status, detail);
       return NextResponse.json(
-        { error: 'Bloom needs permission to add events — reconnect Google Calendar', needsReconnect: true },
+        { error: 'WELL needs permission to add events — reconnect Google Calendar', needsReconnect: true },
         { status: 403 }
       );
     }
@@ -123,9 +127,11 @@ export async function POST(request: NextRequest) {
 
 export async function DELETE(request: NextRequest) {
   try {
-    const userId = request.nextUrl.searchParams.get('userId');
+    const me = await getAppUser(request);
+    if (!me?.userId) return NextResponse.json({ error: 'Not signed in' }, { status: 401 });
+    const userId = me.userId;
     const eventId = request.nextUrl.searchParams.get('eventId');
-    if (!userId || !eventId) {
+    if (!eventId) {
       return NextResponse.json({ error: 'Missing params' }, { status: 400 });
     }
 

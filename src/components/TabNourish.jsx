@@ -4,7 +4,7 @@
 // Logging flow: meal type → quality → what you ate (multi-select) → nutrients
 // Recipe cards: show ingredient_amounts (name + amount), USDA coverage fixed
 
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, useMemo } from 'react';
 import { useStore } from '../lib/store';
 import { supabase } from '../lib/supabase';
 import {
@@ -18,7 +18,8 @@ import { getRecipes } from '../lib/nutrition';
 import { classifySugar, MICROS, DEFAULT_TARGETS, loadTargets } from '../lib/nutrientModel';
 import { TypeMealPanel, MealSummaryCard, MacrosCard, SugarCard } from './NourishInsights';
 import NourishWeek from './NourishWeek';
-import { getMealSource, setMealSource, deleteMealSource, snapshotFromEntries, upsertSavedMeal, isMealSaved } from '../lib/savedMeals';
+import { loadNourishPrefs, saveNourishPrefs, MODES, DIETS, AVOID, recipeFits, categoriesFor, GENTLE_QUALITY } from '../lib/nourishPrefs';
+import { getMealSource, setMealSource, deleteMealSource, snapshotFromEntries, upsertSavedMeal, isMealSaved, loadSavedMeals } from '../lib/savedMeals';
 
 const MICRO_KEYS = new Set(MICROS.map(m => m.key));
 
@@ -207,10 +208,22 @@ export default function TabNourish({ userId, coins, setStats, toast }) {
   const [editingMeal, setEditingMeal]     = useState(null);
   const [expandedMeal, setExpandedMeal]   = useState(null);
   const [savedTick, setSavedTick]         = useState(0); // re-render after saving a meal
+  // ⭐ My meals shortcut on the Log card — one tap → quality → straight into the saved meal
+  const [savedMeals, setSavedMeals]       = useState([]);
+  const [pendingSaved, setPendingSaved]   = useState(null);
   const logCardRef = useRef(null);
 
   // ── v4: Today / This week, typed logging, meal summary, macro targets ─────
   const [view, setView]                   = useState('today');
+  // Gentle (no numbers) vs detailed, and diet — device-only (lib/nourishPrefs)
+  const [prefs, setPrefsState] = useState(() => (typeof window === 'undefined' ? { mode: 'gentle', diet: 'any', avoid: [], setupDone: true } : loadNourishPrefs()));
+  const [prefsOpen, setPrefsOpen] = useState(false);
+  const setPrefs = (patch) => setPrefsState(p => { const n = { ...p, ...patch }; saveNourishPrefs(n); return n; });
+  const gentle = prefs.mode !== 'detailed';
+  const qualityOpts = gentle ? GENTLE_QUALITY : QUALITY_OPTIONS;
+  const dietCats = categoriesFor(FOOD_CATEGORIES, prefs);
+  const fitRecipes = (list) => (list || []).filter(r => recipeFits(r, prefs));
+  const nourishFits = useMemo(() => (r) => recipeFits(r, prefs), [prefs]);
   const [foodMode, setFoodMode]           = useState('type');   // 'type' | 'pick'
   const [lastMealSummary, setLastMealSummary] = useState(null);
   const [targets, setTargets]             = useState(DEFAULT_TARGETS);
@@ -222,6 +235,14 @@ export default function TabNourish({ userId, coins, setStats, toast }) {
   const recipeSectionRef = useRef(null);
 
   useEffect(() => { if (logStep === 'foods') searchRef.current?.focus(); }, [logStep]);
+  useEffect(() => { setSavedMeals(loadSavedMeals()); }, [savedTick, logStep]);
+
+  function logSavedMeal(m) {
+    startLog();
+    setPendingSaved(m);
+    setFoodMode('type');
+    setLogStep('quality'); // meal slot is pre-guessed from the time; ← Back changes it
+  }
 
   useEffect(() => {
     if (region) return;
@@ -310,6 +331,7 @@ export default function TabNourish({ userId, coins, setStats, toast }) {
     setPickCategory(null);
     setIsTakeout(false);
     setEditingMeal(null);
+    setPendingSaved(null);
   }
 
   function pickMeal(key) {
@@ -323,7 +345,7 @@ export default function TabNourish({ userId, coins, setStats, toast }) {
       const nc = coins + opt.coins;
       if (userId) { try { await supabase.from('user_stats').update({ coins: nc }).eq('user_id', userId); } catch {} }
       setStats({ coins: nc });
-      toast(`🌱 +${opt.coins} 🪙 wholesome meal!`);
+      toast(gentle ? `🌿 +${opt.coins} 🪙 meal logged` : `🌱 +${opt.coins} 🪙 wholesome meal!`);
     }
     // Update meal quality log
     const updatedMeals = { ...meals, [logMealSlot]: opt.key };
@@ -331,7 +353,7 @@ export default function TabNourish({ userId, coins, setStats, toast }) {
     // Check processed streak
     const allUpdated = { ...allData, [today]: { categories: selectedCategories, meals: updatedMeals } };
     const consecutive = countConsecutiveRed(allUpdated, today);
-    if (consecutive >= 3 && !allUpdated[today]?.redDecayTriggered) {
+    if (!gentle && consecutive >= 3 && !allUpdated[today]?.redDecayTriggered) {
       allUpdated[today].redDecayTriggered = true;
       saveJSON(STORAGE_KEY, allUpdated);
       const currentHealth = useStore.getState?.().health ?? 50;
@@ -344,7 +366,7 @@ export default function TabNourish({ userId, coins, setStats, toast }) {
     setLogQuality(opt.key);
     // Skipped = nothing to log, close flow
     if (opt.key === 'skipped') { setLogStep(null); toast(`⏭ ${logMealSlot} skipped`); return; }
-    if (isTakeout) setFoodMode('type');
+    if (isTakeout || pendingSaved) setFoodMode('type');
     setLogStep('foods');
   }
 
@@ -548,16 +570,16 @@ export default function TabNourish({ userId, coins, setStats, toast }) {
     const prev = meals[slot];
     const updated = { ...meals, [slot]: quality };
     setMeals(updated);
-    const opt = QUALITY_OPTIONS.find(o => o.key === quality);
+    const opt = qualityOpts.find(o => o.key === quality);
     if (opt?.coins > 0 && prev !== quality) {
       const nc = coins + opt.coins;
       if (userId) { try { await supabase.from('user_stats').update({ coins: nc }).eq('user_id', userId); } catch {} }
       setStats({ coins: nc });
-      toast(`🌱 +${opt.coins} 🪙 wholesome meal!`);
+      toast(gentle ? `🌿 +${opt.coins} 🪙 meal logged` : `🌱 +${opt.coins} 🪙 wholesome meal!`);
     }
     const allUpdated = { ...allData, [today]: { categories: selectedCategories, meals: updated } };
     const consecutive = countConsecutiveRed(allUpdated, today);
-    if (consecutive >= 3 && !allUpdated[today]?.redDecayTriggered) {
+    if (!gentle && consecutive >= 3 && !allUpdated[today]?.redDecayTriggered) {
       allUpdated[today].redDecayTriggered = true;
       saveJSON(STORAGE_KEY, allUpdated);
       const currentHealth = useStore.getState?.().health ?? 50;
@@ -638,7 +660,66 @@ export default function TabNourish({ userId, coins, setStats, toast }) {
       <div style={{ marginBottom: 24 }}>
         <h2 style={{ fontFamily: 'Instrument Serif, serif', fontSize: 26, fontWeight: 400, color: '#1a1a16', marginBottom: 4 }}>Nourish 🥗</h2>
         <p style={{ fontSize: 13, color: '#888', lineHeight: 1.6 }}>Log what you ate — see what it gives you, no guilt.</p>
+        {prefs.setupDone && !prefsOpen && (
+          <button onClick={() => setPrefsOpen(true)}
+            style={{ marginTop: 8, fontSize: 11.5, color: '#5a7a5a', background: '#f0f7f0', border: '1px solid #b5ceb5', borderRadius: 99, padding: '5px 12px', cursor: 'pointer', fontFamily: 'DM Sans,sans-serif', fontWeight: 600 }}>
+            {gentle ? '🌿 Gentle view' : '🔬 Detailed view'} · {DIETS.find(d => d.key === prefs.diet)?.label || 'Diet'} · change
+          </button>
+        )}
       </div>
+
+      {/* ── How Nourish should feel (first visit, or via the chip above) ── */}
+      {(!prefs.setupDone || prefsOpen) && (
+        <div style={{ ...CARD, border: '1.5px solid #b5ceb5', background: '#fbfdfb' }}>
+          <div style={{ ...LABEL, marginBottom: 6 }}>Make Nourish yours</div>
+          <p style={{ fontSize: 12.5, color: '#666', lineHeight: 1.55, margin: '0 0 14px' }}>
+            Food can be a sensitive topic. Gentle view never shows numbers, targets or limits — just what you ate, variety, and ideas. You can switch any time.
+          </p>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2,minmax(0,1fr))', gap: 8, marginBottom: 16 }}>
+            {MODES.map(m => {
+              const on = prefs.mode === m.key;
+              return (
+                <button key={m.key} onClick={() => setPrefs({ mode: m.key })}
+                  style={{ textAlign: 'left', padding: '12px 13px', borderRadius: 14, border: `1.5px solid ${on ? '#8aad8a' : '#e8e4de'}`, background: on ? '#f0f7f0' : 'white', cursor: 'pointer', fontFamily: 'DM Sans,sans-serif' }}>
+                  <div style={{ fontSize: 13.5, fontWeight: 700, color: '#2a2a2a' }}>{m.emoji} {m.label}</div>
+                  <div style={{ fontSize: 11.5, color: '#888', marginTop: 3, lineHeight: 1.4 }}>{m.desc}</div>
+                </button>
+              );
+            })}
+          </div>
+          <div style={{ fontSize: 12, fontWeight: 700, color: '#555', marginBottom: 8 }}>How do you eat?</div>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 14 }}>
+            {DIETS.map(d => {
+              const on = prefs.diet === d.key;
+              return (
+                <button key={d.key} onClick={() => setPrefs({ diet: d.key })}
+                  style={{ padding: '7px 12px', borderRadius: 99, border: `1.5px solid ${on ? '#8aad8a' : '#e8e4de'}`, background: on ? '#f0f7f0' : 'white', cursor: 'pointer', fontSize: 12, fontWeight: 600, color: on ? '#3a6a3a' : '#555', fontFamily: 'DM Sans,sans-serif' }}>
+                  {d.label}
+                </button>
+              );
+            })}
+          </div>
+          <div style={{ fontSize: 12, fontWeight: 700, color: '#555', marginBottom: 4 }}>Leave out of suggestions <span style={{ fontWeight: 400, color: '#aaa' }}>optional · no reason needed</span></div>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, margin: '8px 0 14px' }}>
+            {AVOID.map(a => {
+              const on = (prefs.avoid || []).includes(a.key);
+              return (
+                <button key={a.key} onClick={() => setPrefs({ avoid: on ? prefs.avoid.filter(x => x !== a.key) : [...(prefs.avoid || []), a.key] })}
+                  style={{ padding: '7px 12px', borderRadius: 99, border: `1.5px solid ${on ? '#c4880a' : '#e8e4de'}`, background: on ? '#fdf8ed' : 'white', cursor: 'pointer', fontSize: 12, fontWeight: 600, color: on ? '#9a6810' : '#555', fontFamily: 'DM Sans,sans-serif' }}>
+                  {on ? '✕ ' : ''}{a.label}
+                </button>
+              );
+            })}
+          </div>
+          <p style={{ fontSize: 11, color: '#999', lineHeight: 1.5, margin: '0 0 12px' }}>
+            Saved on this device only. Recipe ideas are filtered by ingredient name, so always check labels if something is a real allergy. If food feels hard right now, your GP or a dietitian can help.
+          </p>
+          <button onClick={() => { setPrefs({ setupDone: true }); setPrefsOpen(false); }}
+            style={{ width: '100%', height: 44, borderRadius: 99, border: 'none', background: '#2d5a2d', color: 'white', fontSize: 14, fontWeight: 700, cursor: 'pointer', fontFamily: 'DM Sans,sans-serif' }}>
+            {prefs.setupDone ? 'Done' : 'Save and start'}
+          </button>
+        </div>
+      )}
 
       {/* ── Today / This week ─────────────────────────────────────────────── */}
       <div role="tablist" aria-label="Nourish view" style={{ display: 'grid', gridTemplateColumns: 'repeat(2,minmax(0,1fr))', gap: 4, background: '#ebe6dd', borderRadius: 99, padding: 4, marginBottom: 20, maxWidth: 360 }}>
@@ -656,7 +737,9 @@ export default function TabNourish({ userId, coins, setStats, toast }) {
           mealsByDate={{ ...loadJSON(STORAGE_KEY, {}), [today]: { categories: selectedCategories, meals } }}
           todayKey={today}
           targets={targets}
-          notionRecipes={allRecipes}
+          notionRecipes={fitRecipes(allRecipes)}
+          gentle={gentle}
+          fits={nourishFits}
           inSeasonNames={inSeason.map(f => f.name)}
           onAddToShopping={addNamesToShoppingList}
         />
@@ -690,7 +773,7 @@ export default function TabNourish({ userId, coins, setStats, toast }) {
           <>
             <div style={{ display: 'flex', gap: 8, overflowX: 'auto', paddingBottom: 4 }}>
               {inSeason.map(f => {
-                const matchingRecipes = recipes.filter(r =>
+                const matchingRecipes = fitRecipes(recipes).filter(r =>
                   (r.ingredient_names || []).some(ing => ing.toLowerCase() === f.name.toLowerCase())
                 );
                 const hasRecipes = matchingRecipes.length > 0;
@@ -717,7 +800,7 @@ export default function TabNourish({ userId, coins, setStats, toast }) {
             {/* Recipe popover for selected seasonal food */}
             {seasonalPopover && (() => {
               const food = inSeason.find(f => f.name === seasonalPopover);
-              const matchingRecipes = recipes.filter(r =>
+              const matchingRecipes = fitRecipes(recipes).filter(r =>
                 (r.ingredient_names || []).some(ing => ing.toLowerCase() === seasonalPopover.toLowerCase())
               );
               return (
@@ -780,6 +863,18 @@ export default function TabNourish({ userId, coins, setStats, toast }) {
           )}
         </div>
 
+        {!logStep && savedMeals.length > 0 && (
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, overflowX: 'auto', marginTop: 12, paddingBottom: 2 }}>
+            <span style={{ fontSize: 11, fontWeight: 600, color: '#888', flexShrink: 0 }}>⭐ Again:</span>
+            {savedMeals.slice(0, 5).map(m => (
+              <button key={m.id} onClick={() => logSavedMeal(m)} title={`Log ${m.name} again`}
+                style={{ flexShrink: 0, padding: '6px 12px', borderRadius: 99, border: '1.5px solid #d8e4d8', background: '#f6faf6', color: '#3a5a3a', fontSize: 12, fontWeight: 600, cursor: 'pointer', fontFamily: 'DM Sans,sans-serif', whiteSpace: 'nowrap' }}>
+                {m.snapshot?.kind === 'takeout' ? '🥡' : m.snapshot?.kind === 'recipe' ? '🍲' : '🍽️'} {m.name}
+              </button>
+            ))}
+          </div>
+        )}
+
         {logStep && (
           <>
             {/* Progress indicator */}
@@ -836,7 +931,7 @@ export default function TabNourish({ userId, coins, setStats, toast }) {
                 </button>
 
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2,1fr)', gap: 8 }}>
-                  {QUALITY_OPTIONS.map(opt => (
+                  {qualityOpts.map(opt => (
                     <button key={opt.key} onClick={() => pickQuality(opt)}
                       style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '13px 14px', background: opt.bg, border: `1.5px solid ${opt.border}`, borderRadius: 14, cursor: 'pointer', fontFamily: 'DM Sans,sans-serif', textAlign: 'left' }}>
                       <span style={{ fontSize: 22, flexShrink: 0 }}>{opt.emoji}</span>
@@ -866,7 +961,7 @@ export default function TabNourish({ userId, coins, setStats, toast }) {
                     <span style={{ fontSize: 18 }}>🥡</span>
                     <div style={{ fontSize: 12, fontWeight: 600, color: '#555' }}>
                       Takeout · {logMealSlot.charAt(0).toUpperCase() + logMealSlot.slice(1)}
-                      {(() => { const q = QUALITY_OPTIONS.find(o => o.key === logQuality); return q ? <span style={{ marginLeft: 6, fontSize: 11, color: q.color }}>{q.emoji} {q.label}</span> : null; })()}
+                      {(() => { const q = qualityOpts.find(o => o.key === logQuality); return q ? <span style={{ marginLeft: 6, fontSize: 11, color: q.color }}>{q.emoji} {q.label}</span> : null; })()}
                     </div>
                   </div>
                 )}
@@ -879,10 +974,11 @@ export default function TabNourish({ userId, coins, setStats, toast }) {
                   ))}
                 </div>}
                 {foodMode === 'type' || isTakeout || editingMeal ? (
-                  <TypeMealPanel key={editingMeal ? `edit-${editingMeal.mealId}` : `${isTakeout ? 'takeout' : 'home'}-${savedTick}`}
+                  <TypeMealPanel key={editingMeal ? `edit-${editingMeal.mealId}` : `${isTakeout ? 'takeout' : 'home'}-${savedTick}-${pendingSaved?.id || ''}`}
+                    preselectSaved={editingMeal ? null : pendingSaved}
                     takeout={isTakeout} onQuickTakeout={editingMeal ? null : quickTakeout}
                     initial={editingMeal?.initial || null} editing={!!editingMeal}
-                    quality={logQuality} busy={fetchingNutrients} onConfirm={confirmTyped}
+                    quality={logQuality} busy={fetchingNutrients} onConfirm={confirmTyped} gentle={gentle}
                     onBack={editingMeal ? cancelLog : () => setLogStep('quality')} />
                 ) : (<>
                 <div style={{ fontSize: 12, fontWeight: 600, color: '#555', marginBottom: 10 }}>
@@ -944,7 +1040,7 @@ export default function TabNourish({ userId, coins, setStats, toast }) {
                   <div>
                     {/* Category chips */}
                     <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: pickCategory ? 12 : 0 }}>
-                      {FOOD_CATEGORIES.map(cat => (
+                      {dietCats.map(cat => (
                         <button key={cat.key} onClick={() => setPickCategory(pickCategory === cat.key ? null : cat.key)}
                           style={{ display: 'flex', alignItems: 'center', gap: 5, padding: '7px 12px', borderRadius: 99, border: `1.5px solid ${pickCategory===cat.key ? '#8aad8a' : '#e8e4de'}`, background: pickCategory===cat.key ? '#f0f7f0' : 'white', cursor: 'pointer', fontSize: 12, fontWeight: 600, color: pickCategory===cat.key ? '#3a6a3a' : '#555', fontFamily: 'DM Sans,sans-serif' }}>
                           {cat.emoji} {cat.name}
@@ -1068,6 +1164,7 @@ export default function TabNourish({ userId, coins, setStats, toast }) {
 
 
       {/* ── v4: this meal, today's macros, free vs natural sugar ──────────── */}
+      {!gentle && (<>
       <MealSummaryCard summary={lastMealSummary} onClose={() => setLastMealSummary(null)} />
       <MacrosCard entries={todayFoods} meals={meals} targets={targets} setTargets={setTargets} />
       <SugarCard entries={todayFoods} meals={meals} limit={targets.freeSugar} />
@@ -1140,6 +1237,8 @@ export default function TabNourish({ userId, coins, setStats, toast }) {
         </div>
       </div>
 
+      </>)}
+
       {/* ── Food group variety ──────────────────────────────────────────────── */}
       <div style={CARD}>
         <div style={LABEL}>Food group variety</div>
@@ -1162,7 +1261,7 @@ export default function TabNourish({ userId, coins, setStats, toast }) {
       <div style={CARD}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
           <div style={LABEL}>Adjust meal quality</div>
-          <div style={{ fontSize: 10, color: '#aaa' }}>🌱 earns +10 🪙</div>
+          <div style={{ fontSize: 10, color: '#aaa' }}>{gentle ? 'any logged meal earns +5 🪙' : '🌱 earns +10 🪙'}</div>
         </div>
         <p style={{ fontSize: 12, color: '#aaa', marginBottom: 16, lineHeight: 1.5 }}>Change a rating after the fact if something changed.</p>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
@@ -1172,7 +1271,7 @@ export default function TabNourish({ userId, coins, setStats, toast }) {
               <div key={slot.key}>
                 <div style={{ fontSize: 12, fontWeight: 600, color: '#555', marginBottom: 8, display: 'flex', alignItems: 'center', gap: 6 }}><span>{slot.emoji}</span>{slot.label}</div>
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4,1fr)', gap: 6 }}>
-                  {QUALITY_OPTIONS.map(opt => {
+                  {qualityOpts.map(opt => {
                     const active = current === opt.key;
                     return (
                       <button key={opt.key} onClick={() => logMealQualityDirect(slot.key, opt.key)}

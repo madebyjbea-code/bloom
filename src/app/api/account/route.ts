@@ -1,0 +1,164 @@
+// src/app/api/account/route.ts
+//
+// Connects a sign-in (Supabase Auth) to the member's WELL account (public.users).
+//
+//   GET                         → { linked, user?, stats?, isAdmin, email }
+//   POST { action:'link',   accessCode }  → existing beta member: attach this
+//                                           sign-in to the account that owns the code
+//   POST { action:'create', accessCode, name, ...quiz result } → new member
+//
+// Runs with the service key, so it always checks the caller's sign-in first.
+import { NextRequest, NextResponse } from 'next/server';
+import { adminClient, getAppUser } from '../../../lib/serverAuth';
+
+export const dynamic = 'force-dynamic';
+
+async function loadAccount(userId: string) {
+  const admin = adminClient();
+  const [{ data: user }, { data: stats }] = await Promise.all([
+    admin.from('users').select('*').eq('id', userId).maybeSingle(),
+    admin.from('user_stats').select('*').eq('user_id', userId).maybeSingle(),
+  ]);
+  if (user) {
+    // Never send secrets back to the browser
+    delete (user as any).google_calendar_token;
+    delete (user as any).google_calendar_refresh_token;
+  }
+  return { user, stats };
+}
+
+export async function GET(req: NextRequest) {
+  const me = await getAppUser(req);
+  if (!me) return NextResponse.json({ error: 'Not signed in' }, { status: 401 });
+  if (!me.userId) return NextResponse.json({ linked: false, email: me.email, isAdmin: false });
+  const { user, stats } = await loadAccount(me.userId);
+  return NextResponse.json({ linked: true, user, stats, isAdmin: me.isAdmin, email: me.email });
+}
+
+export async function POST(req: NextRequest) {
+  const me = await getAppUser(req);
+  if (!me) return NextResponse.json({ error: 'Not signed in' }, { status: 401 });
+  const body = await req.json().catch(() => ({}));
+  const admin = adminClient();
+  const code = String(body.accessCode || '').trim().toLowerCase();
+  // Codes may be stored in capitals (Shopify/Make). Match case-insensitively,
+  // escaping % and _ so they're treated as plain characters.
+  const codeLike = code.replace(/[\\%_]/g, (c) => `\\${c}`);
+  async function findCode() {
+    const { data } = await admin.from('access_codes').select('code, redeemed, redeemed_by').ilike('code', codeLike).limit(1);
+    return data?.[0] || null;
+  }
+
+  // ── Is this code valid and unused? (new members, mid-quiz) ───────────────
+  if (body.action === 'check') {
+    if (!code) return NextResponse.json({ valid: false });
+    const found = await findCode();
+    return NextResponse.json({ valid: !!found && !found.redeemed, used: !!found?.redeemed });
+  }
+
+  // ── Existing member: attach this sign-in to their account ────────────────
+  if (body.action === 'link') {
+    if (me.userId) {
+      const acc = await loadAccount(me.userId);
+      return NextResponse.json({ linked: true, ...acc, isAdmin: me.isAdmin });
+    }
+    if (!code) return NextResponse.json({ error: 'Enter your access code' }, { status: 400 });
+    // Case-insensitive, so codes typed or stored in capitals still match
+    const { data: rows, error: findErr } = await admin.from('users').select('id, auth_id').ilike('access_code', code)
+      .order('created_at', { ascending: false }).limit(1);
+    if (findErr) {
+      // Usually means sql/2026-11-19_accounts_step1.sql hasn't been run yet (no auth_id column)
+      console.error('[account/link]', findErr);
+      return NextResponse.json({ error: 'WELL is being updated. Please try again in a few minutes.', detail: findErr.message }, { status: 500 });
+    }
+    const row = rows?.[0];
+    if (!row) {
+      const found = await findCode();
+      const unused = found && !found.redeemed;
+      return NextResponse.json({ error: unused
+        ? 'This code hasn’t been used to set up an account yet. Tap “I’m new: start the quiz” to set up your program with it.'
+        : 'No account found with that code. Check your purchase email.' }, { status: 404 });
+    }
+    if (row.auth_id && row.auth_id !== me.authId) {
+      return NextResponse.json({ error: 'That account is already connected to a different email. Sign in with that email, or contact support.' }, { status: 409 });
+    }
+    const { error } = await admin.from('users').update({ auth_id: me.authId, email: me.email }).eq('id', row.id);
+    if (error) return NextResponse.json({ error: 'Could not link your account' }, { status: 500 });
+    const acc = await loadAccount(row.id);
+    return NextResponse.json({ linked: true, ...acc, isAdmin: false });
+  }
+
+  // ── New member: create their account ─────────────────────────────────────
+  if (body.action === 'create') {
+    if (me.userId) {
+      const acc = await loadAccount(me.userId);
+      return NextResponse.json({ linked: true, ...acc, isAdmin: me.isAdmin });
+    }
+    const name = String(body.name || '').trim().slice(0, 60);
+    if (!name) return NextResponse.json({ error: 'Please enter your name.' }, { status: 400 });
+    if (!code) return NextResponse.json({ error: 'Please enter your access code.' }, { status: 400 });
+
+    const found = await findCode();
+    if (!found) {
+      return NextResponse.json({ error: 'We couldn’t find that access code. Check it against your purchase email (letters and numbers only, no spaces).' }, { status: 400 });
+    }
+    if (found.redeemed) {
+      return NextResponse.json({ error: 'This code is already connected to a WELL account, and each code works once. If it’s yours, sign in with the email you first used and choose “I already have an account”.' }, { status: 409 });
+    }
+
+    const str = (v: unknown, max = 60) => (typeof v === 'string' ? v.slice(0, max) : null);
+
+    // New quiz result (v2). If they took the public quiz with this email and
+    // didn't take it again in the app, use that result.
+    let quiz: any = body.quiz && typeof body.quiz === 'object' ? body.quiz : null;
+    if (!quiz && me.email) {
+      try {
+        const { data: lead } = await admin.from('quiz_leads').select('result').eq('email', me.email)
+          .order('created_at', { ascending: false }).limit(1).maybeSingle();
+        if (lead?.result) quiz = lead.result;
+      } catch {}
+    }
+    const quizCols = quiz ? {
+      quiz_version: Number(quiz.version) || 2,
+      quiz_style: str(quiz.style, 20),
+      quiz_rhythm: str(quiz.rhythm, 20),
+      focus_pillars: Array.isArray(quiz.focus) ? quiz.focus.slice(0, 3).map((x: unknown) => String(x).slice(0, 20)) : null,
+      pillar_ratings: quiz.ratings && typeof quiz.ratings === 'object' ? quiz.ratings : null,
+      life_answers: quiz.life && typeof quiz.life === 'object' ? quiz.life : null,
+      quiz_habit_count: Number(quiz.habitCount) || null,
+      quiz_taken_at: new Date().toISOString(),
+    } : {};
+
+    const baseRow = {
+      auth_id: me.authId,
+      email: me.email,
+      access_code: code,
+      name,
+      avatar_type: str(body.avatarType) || 'pet',
+      avatar_name: str(body.avatarName),
+      avatar_emoji: str(body.avatarEmoji, 8) || '🦔',
+      chronotype: str(body.chronotype),
+      lifestyle_level: str(body.lifestyleLevel),
+      archetype_key: str(body.archetypeKey),
+      archetype_name: str(body.archetypeName),
+      archetype_icon: str(body.archetypeIcon, 8),
+      current_week: 1,
+      program_start_date: new Date().toISOString(),
+    };
+    let { data: user, error } = await admin.from('users').insert({ ...baseRow, ...quizCols }).select('id').single();
+    if (error && quiz) {
+      // Quiz columns not added yet (sql/2026-11-25_quiz.sql) — save the account without them
+      console.warn('[account/create] saving without quiz columns:', error.message);
+      ({ data: user, error } = await admin.from('users').insert(baseRow).select('id').single());
+    }
+    if (error || !user) {
+      console.error('[account/create]', error);
+      return NextResponse.json({ error: 'Could not create your account. Please try again.' }, { status: 500 });
+    }
+    await admin.from('access_codes').update({ redeemed: true, redeemed_by: user.id }).eq('code', found.code);
+    const acc = await loadAccount(user.id);
+    return NextResponse.json({ linked: true, ...acc, isAdmin: false });
+  }
+
+  return NextResponse.json({ error: 'Unknown action' }, { status: 400 });
+}

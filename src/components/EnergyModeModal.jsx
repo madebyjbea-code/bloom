@@ -178,14 +178,18 @@ function SetupModal({ habits, onOrganise, onSkip }) {
     </div>
   );
 
-  // Preview the algorithm result
+  // Preview the algorithm result — editable before saving
   const habitMap = Object.fromEntries(habits.map(h => [h.key, h]));
+  const toggleIn = (mode, key) => setPreview(p => ({
+    ...p,
+    [mode]: p[mode].includes(key) ? p[mode].filter(k => k !== key) : [...p[mode], key],
+  }));
   return (
     <div style={styles.overlay}>
       <div style={{...styles.modal, maxHeight:'85vh', overflowY:'auto'}}>
         <div style={styles.title}>Here's your arrangement</div>
         <p style={{...styles.body, marginBottom:20}}>
-          Each mode is editable — you can add or remove habits any time from the Habits tab.
+          Make it yours: tap ✕ to take a habit out of a mode, or + to add one. You can change this any time later from the energy chip on Home.
         </p>
         {Object.entries(MODE_CONFIG).map(([mode, cfg]) => (
           <div key={mode} style={{marginBottom:16}}>
@@ -199,16 +203,28 @@ function SetupModal({ habits, onOrganise, onSkip }) {
                 const h = habitMap[key];
                 if (!h) return null;
                 return (
-                  <div key={key} style={{display:'flex',alignItems:'center',gap:5,padding:'5px 10px',background:cfg.bg,border:`1px solid ${cfg.border}`,borderRadius:99,fontSize:12}}>
+                  <button key={key} onClick={() => toggleIn(mode, key)} title="Remove from this mode"
+                    style={{display:'flex',alignItems:'center',gap:5,padding:'5px 10px',background:cfg.bg,border:`1px solid ${cfg.border}`,borderRadius:99,fontSize:12,cursor:'pointer',fontFamily:'DM Sans,sans-serif'}}>
                     <span>{h.emoji}</span>
                     <span style={{color:'#444'}}>{h.name}</span>
-                  </div>
+                    <span style={{color:'#aaa',marginLeft:2}}>✕</span>
+                  </button>
                 );
               })}
               {preview[mode].length === 0 && (
                 <span style={{fontSize:12,color:'#aaa',fontStyle:'italic'}}>No habits assigned</span>
               )}
             </div>
+            {habits.some(h => !preview[mode].includes(h.key)) && (
+              <div style={{display:'flex',flexWrap:'wrap',gap:5,marginTop:6}}>
+                {habits.filter(h => !preview[mode].includes(h.key)).map(h => (
+                  <button key={h.key} onClick={() => toggleIn(mode, h.key)} title="Add to this mode"
+                    style={{display:'flex',alignItems:'center',gap:4,padding:'4px 9px',background:'white',border:'1px dashed #d8d2c8',borderRadius:99,fontSize:11,color:'#888',cursor:'pointer',fontFamily:'DM Sans,sans-serif'}}>
+                    + {h.emoji} {h.name}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
         ))}
         <button onClick={() => onOrganise(preview)} style={{...styles.primaryBtn, marginTop:8, marginBottom:10}}>

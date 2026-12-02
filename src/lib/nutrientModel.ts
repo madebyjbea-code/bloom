@@ -145,7 +145,7 @@ export function halfLifeText(d: number): string {
 // vegetables and milk are NOT free.
 // UK SACN / NHS go one step further: sugars in puréed or blended fruit
 // (smoothies, purées, pastes) also count as free, because breaking the cell
-// walls releases them. Bloom follows the stricter UK rule — so "mashed dates"
+// walls releases them. WELL follows the stricter UK rule — so "mashed dates"
 // or "date paste" counts as free sugar, while whole or chopped dates don't.
 
 export type SugarForm = 'intact' | 'free';

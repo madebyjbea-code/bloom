@@ -75,7 +75,7 @@ function MetPips({ met }) {
 
 const pctColor = (v) => (v == null ? '#bbb' : v < 50 ? '#a4532e' : v >= 75 ? '#3f5f3f' : '#2a2a2a');
 
-export default function NourishWeek({ foodsByDate, mealsByDate, todayKey, targets, notionRecipes = [], inSeasonNames = [], onAddToShopping }) {
+export default function NourishWeek({ foodsByDate, mealsByDate, todayKey, targets, notionRecipes = [], inSeasonNames = [], onAddToShopping, gentle = false, fits = null }) {
   const [openDay, setOpenDay] = useState(null);
   const [openNutrient, setOpenNutrient] = useState(null);
   const [openRecipe, setOpenRecipe] = useState(null);
@@ -85,7 +85,7 @@ export default function NourishWeek({ foodsByDate, mealsByDate, todayKey, target
   const pattern = weekPattern(days);
   const { stores, loggedDays } = useMemo(() => computeStores(foodsByDate, todayKey), [foodsByDate, todayKey]);
   const gaps = stores.filter((s) => s.level != null && s.level < 50 && !s.limitedData);
-  const ranked = useMemo(() => rankRecipesForGaps(gaps.map((g) => g.key), notionRecipes, inSeasonNames, 3), [gaps.map((g) => g.key).join(','), notionRecipes, inSeasonNames]);
+  const ranked = useMemo(() => rankRecipesForGaps(gaps.map((g) => g.key), notionRecipes, inSeasonNames, 50).filter(({ recipe }) => !fits || fits(recipe)).slice(0, 3), [gaps.map((g) => g.key).join(','), notionRecipes, inSeasonNames, fits]);
   const labelOf = Object.fromEntries(stores.map((s) => [s.key, s.label.replace(/^B\d+ · /, '')]));
   const shortOf = (k) => (labelOf[k] || k).replace('Vitamin ', '');
 
@@ -102,6 +102,25 @@ export default function NourishWeek({ foodsByDate, mealsByDate, todayKey, target
 
   return (
     <div>
+      {gentle && (() => {
+        const keys = Object.keys(mealsByDate || {}).filter((k) => k <= todayKey).sort().slice(-7);
+        const daysLogged = keys.filter((k) => Object.values(mealsByDate[k]?.meals || {}).some((v) => v && v !== 'skipped')).length;
+        const groups = new Set(keys.flatMap((k) => mealsByDate[k]?.categories || []));
+        return (
+          <div style={CARD}>
+            <div style={LABEL}>Your week</div>
+            {daysLogged === 0 ? (
+              <p style={{ fontSize: 12.5, color: '#999', margin: 0 }}>Nothing logged yet this week — that’s fine. Log a meal whenever it feels useful.</p>
+            ) : (
+              <p style={{ fontSize: 13, color: '#4a4a42', lineHeight: 1.6, margin: 0 }}>
+                You checked in on <strong>{daysLogged} {daysLogged === 1 ? 'day' : 'days'}</strong> and ate from <strong>{groups.size} different food {groups.size === 1 ? 'group' : 'groups'}</strong>. Variety is the goal here, not perfection.
+              </p>
+            )}
+            <p style={{ fontSize: 11, color: '#aaa', margin: '10px 0 0' }}>Gentle view hides nutrient numbers. Switch to Detailed at the top of Nourish if you ever want them.</p>
+          </div>
+        );
+      })()}
+      {!gentle && (<>
       {/* ── 1. Day by day ─────────────────────────────────────────────── */}
       <div style={CARD}>
         <div style={LABEL}>Your week, day by day</div>
@@ -220,14 +239,16 @@ export default function NourishWeek({ foodsByDate, mealsByDate, todayKey, target
         )}
       </div>
 
+      </>)}
+
       {/* ── 3. Gap recipes ────────────────────────────────────────────── */}
       {gaps.length > 0 && (
         <div style={CARD}>
-          <div style={LABEL}>Recipes that close the most gaps</div>
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, marginBottom: 12, alignItems: 'center' }}>
+          <div style={LABEL}>{gentle ? 'A few ideas for more variety' : 'Recipes that close the most gaps'}</div>
+          {!gentle && <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, marginBottom: 12, alignItems: 'center' }}>
             <span style={{ fontSize: 11.5, color: '#888' }}>Running low:</span>
             {gaps.map((g) => <span key={g.key} style={{ fontSize: 11.5, fontWeight: 600, color: '#8f3f22', background: '#fbeee6', borderRadius: 99, padding: '3px 9px' }}>{shortOf(g.key)}</span>)}
-          </div>
+          </div>}
           {ranked.length === 0 ? (
             <p style={{ fontSize: 12, color: '#999', margin: 0 }}>No recipe covers these yet — try the “good sources” listed under each bar.</p>
           ) : ranked.map(({ recipe, covers, inSeason }, idx) => {
@@ -240,21 +261,21 @@ export default function NourishWeek({ foodsByDate, mealsByDate, todayKey, target
                 <button onClick={() => setOpenRecipe(open ? null : recipe.id)} style={{ width: '100%', background: 'none', border: 'none', padding: 0, textAlign: 'left', cursor: 'pointer', fontFamily: FONT }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', gap: 10, alignItems: 'flex-start' }}>
                     <div style={{ fontSize: 14, fontWeight: 700, color: '#2a2a2a', lineHeight: 1.3 }}>{recipe.name}</div>
-                    <span style={{ flexShrink: 0, fontSize: 11, fontWeight: 700, color: full === gaps.length ? 'white' : '#3f5f3f', background: full === gaps.length ? '#3f5f3f' : '#eef5ee', borderRadius: 99, padding: '4px 9px' }}>
-                      {covers.length} of {gaps.length}
-                    </span>
+                    {!gentle && <span title={`Covers ${covers.length} of the ${gaps.length} nutrients you're running low on`} style={{ flexShrink: 0, fontSize: 11, fontWeight: 700, color: full === gaps.length ? 'white' : '#3f5f3f', background: full === gaps.length ? '#3f5f3f' : '#eef5ee', borderRadius: 99, padding: '4px 9px' }}>
+                      fills {covers.length} of {gaps.length} gaps
+                    </span>}
                   </div>
                   <div style={{ fontSize: 11.5, color: '#888', marginTop: 3 }}>
                     {[recipe.minutes ? `${recipe.minutes} min` : null, inSeason ? 'in season now' : null, recipe.source === 'notion' ? 'from your recipe book' : null].filter(Boolean).join(' · ')} · {open ? 'hide' : 'view'} recipe
                   </div>
                 </button>
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, marginTop: 8 }}>
+                {!gentle && <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, marginTop: 8 }}>
                   {Object.entries(byIngredient).map(([ing, cs]) => (
                     <span key={ing} style={{ fontSize: 11, color: '#3f5f3f', background: '#eef5ee', borderRadius: 99, padding: '3px 9px' }}>
                       {ing.toLowerCase()} → {cs.map((c) => `${c.partial ? 'a little ' : ''}${shortOf(c.key)}`).join(', ')}
                     </span>
                   ))}
-                </div>
+                </div>}
                 {open && (
                   <div style={{ marginTop: 10, borderTop: '1px solid #f0ece6', paddingTop: 10 }}>
                     {recipe.ingredients.map((i, n) => {

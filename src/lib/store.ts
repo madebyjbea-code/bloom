@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
+import { getMinimums } from './pillars';
 
 export type Habit = {
   key: string;
@@ -318,7 +319,7 @@ export const useStore = create<StoreState>()(
 
       // ── Health decay ─────────────────────────────────────
       // Runs once per day on app load and looks at YESTERDAY:
-      //   all 4 pillars (2.5 L water, 10 min mindfulness, 15 min movement,
+      //   all 6 pillars (2.5 L water, 10 min mindfulness, 15 min movement, a connection moment,
       //   6 h sleep) + a meal logged  →  no dip
       //   some of it                  →  −1 per thing missed (max −5)
       //   nothing logged at all       →  −5
@@ -347,11 +348,13 @@ export const useStore = create<StoreState>()(
         const log = read('bloom-daily-stats-log', {})[yesterday] || {};
         const daily = read('bloom-daily-stats', {});
         const stats = { ...(daily.date === yesterday ? daily : {}), ...log };
+        const mins = getMinimums(); // per-member minimums (defaults 2.5 L, 10, 15, 6 h, 1)
         const pillars = [
-          { label: 'water',       met: Number(stats.water || 0) >= 2.5,     any: Number(stats.water || 0) > 0 },
-          { label: 'mindfulness', met: Number(stats.mindfulness || 0) >= 10, any: Number(stats.mindfulness || 0) > 0 },
-          { label: 'movement',    met: Number(stats.movement || 0) >= 15,   any: Number(stats.movement || 0) > 0 },
-          { label: 'sleep',       met: Number(stats.sleep || 0) >= 6,       any: Number(stats.sleep || 0) > 0 },
+          { label: 'water',       met: Number(stats.water || 0) >= mins.water,             any: Number(stats.water || 0) > 0 },
+          { label: 'mindfulness', met: Number(stats.mindfulness || 0) >= mins.mindfulness, any: Number(stats.mindfulness || 0) > 0 },
+          { label: 'movement',    met: Number(stats.movement || 0) >= mins.movement,       any: Number(stats.movement || 0) > 0 },
+          { label: 'sleep',       met: Number(stats.sleep || 0) >= mins.sleep,             any: Number(stats.sleep || 0) > 0 },
+          { label: 'connection',  met: Number(stats.connection || 0) >= mins.connection,   any: Number(stats.connection || 0) > 0 },
         ];
         const foods = read('bloom-nourish-foods', {})[yesterday] || [];
         const nourish = read('bloom-nourish', {})[yesterday] || {};

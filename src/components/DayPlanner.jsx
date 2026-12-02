@@ -1,15 +1,15 @@
 'use client';
 
-// One day, Structured-style: your calendar + Bloom blocks on a timeline,
+// One day, Structured-style: your calendar + WELL blocks on a timeline,
 // with an "Add to day" picker. Used on Home (today) and in the Planner (any date).
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import DayTimeline from './DayTimeline';
 import ScheduleSlotSuggester from './ScheduleSlotSuggester';
 import {
   getSchedulesForDate, removeSchedule, toggleScheduleComplete, localDateStr, formatTime12,
 } from '../lib/scheduleStorage';
-import { getCalendarConfig, getCalendarEvents, deleteCalendarEvent, getGoogleAuthUrl } from '../lib/calendarIntegration';
+import { getCalendarConfig, getCalendarEvents, deleteCalendarEvent, getGoogleAuthUrl, disconnectCalendar } from '../lib/calendarIntegration';
 
 // Survives the parent re-mounting this component (Dashboard's tabs re-create
 // their children on every state change), so the picker doesn't snap shut.
@@ -72,6 +72,14 @@ export default function DayPlanner({ userId, date, habits = [], routines = [], c
   const [cal, setCal] = useState(() => eventsCache[`${userId}|${day}`] || { status: 'loading', events: [] });
   const [adding, setAddingState] = useState(!!uiState.open[uiKey]);
   const [needsReconnect, setNeedsReconnect] = useState(!!uiState.needsReconnect);
+  const [presetTime, setPresetTimeState] = useState(uiState.preset?.[uiKey] || '');
+  const setPresetTime = (t) => { uiState.preset = { ...(uiState.preset || {}), [uiKey]: t }; setPresetTimeState(t); };
+  const rootRef = useRef(null);
+  function handleSlotClick(t) {
+    setPresetTime(t); setAdding(true);
+    // On narrow screens the picker sits above the timeline — bring it into view
+    setTimeout(() => { try { rootRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }); } catch {} }, 50);
+  }
 
   const setAdding = (v) => { uiState.open[uiKey] = v; setAddingState(v); };
 
@@ -90,7 +98,7 @@ export default function DayPlanner({ userId, date, habits = [], routines = [], c
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [userId, day]);
 
-  // Hide Google copies of Bloom blocks so nothing shows twice
+  // Hide Google copies of WELL blocks so nothing shows twice
   const bloomGoogleIds = new Set(blocks.map((b) => b.googleEventId).filter(Boolean));
   const calendarEvents = cal.events.filter((e) => !bloomGoogleIds.has(e.id));
 
@@ -119,6 +127,14 @@ export default function DayPlanner({ userId, date, habits = [], routines = [], c
     window.location.href = getGoogleAuthUrl();
   }
 
+  async function disconnect() {
+    if (!window.confirm('Disconnect your calendar? WELL will stop reading your busy times and forget its access. Habit blocks already added to your calendar stay there.')) return;
+    const ok = await disconnectCalendar(userId);
+    Object.keys(eventsCache).forEach((k) => { if (k.startsWith(`${userId}|`)) delete eventsCache[k]; });
+    setCal({ status: 'not_connected', events: [] });
+    showToast(ok ? '🔌 Calendar disconnected' : 'Could not disconnect — try again');
+  }
+
   const doneCount = blocks.filter((b) => b.completed).length;
   const plannedMins = blocks.reduce((a, b) => a + (Number(b.duration) || 0), 0);
   const heading = isToday
@@ -135,7 +151,12 @@ export default function DayPlanner({ userId, date, habits = [], routines = [], c
       );
     }
     if (cal.status === 'connected') {
-      return <span style={{ fontSize: 11, color: '#5a7a5a', background: '#f0f7f0', border: '1px solid #cfe0cf', borderRadius: 99, padding: '3px 10px' }}>● Google Calendar</span>;
+      return (
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+          <span style={{ fontSize: 11, color: '#5a7a5a', background: '#f0f7f0', border: '1px solid #cfe0cf', borderRadius: 99, padding: '3px 10px' }}>● Calendar connected</span>
+          <button onClick={disconnect} style={{ fontSize: 11, color: '#999', background: 'none', border: 'none', textDecoration: 'underline', cursor: 'pointer', padding: 0, fontFamily: 'DM Sans, sans-serif' }}>Disconnect</button>
+        </span>
+      );
     }
     if (cal.status === 'loading') {
       return <span style={{ fontSize: 11, color: '#aaa' }}>Loading calendar…</span>;
@@ -150,7 +171,7 @@ export default function DayPlanner({ userId, date, habits = [], routines = [], c
   })();
 
   return (
-    <div style={{ background: 'white', border: '1.5px solid #e8e4de', borderRadius: 20, padding: variant === 'home' ? 20 : 16, marginBottom: variant === 'home' ? 20 : 0 }}>
+    <div ref={rootRef} style={{ background: 'white', border: '1.5px solid #e8e4de', borderRadius: 20, padding: variant === 'home' ? 20 : 16, marginBottom: variant === 'home' ? 20 : 0 }}>
       {/* Header */}
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10, flexWrap: 'wrap', marginBottom: 12 }}>
         <div>
@@ -166,7 +187,7 @@ export default function DayPlanner({ userId, date, habits = [], routines = [], c
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
           {statusPill}
           {!adding && (
-            <button onClick={() => setAdding(true)}
+            <button onClick={() => { setPresetTime(''); setAdding(true); }}
               style={{ background: '#5a7a5a', color: 'white', border: 'none', borderRadius: 99, padding: '8px 16px', fontSize: 12, fontWeight: 600, cursor: 'pointer', fontFamily: 'DM Sans, sans-serif' }}>
               ＋ Add to day
             </button>
@@ -176,7 +197,7 @@ export default function DayPlanner({ userId, date, habits = [], routines = [], c
 
       {cal.status === 'error' && (
         <div style={{ fontSize: 11.5, color: '#8b6a20', background: '#fdf8ed', border: '1px solid #f0e2b8', borderRadius: 10, padding: '8px 12px', marginBottom: 12, lineHeight: 1.5 }}>
-          Couldn’t read your Google Calendar (the connection may have expired or needs the new “add events” permission). Tap <strong>Reconnect</strong> — your Bloom plan below still works.
+          Couldn’t read your Google Calendar (the connection may have expired or needs the new “add events” permission). Tap <strong>Reconnect</strong> — your WELL plan below still works.
         </div>
       )}
 
@@ -184,6 +205,9 @@ export default function DayPlanner({ userId, date, habits = [], routines = [], c
       <div className={adding ? 'bloom-dayplanner-grid' : ''} style={{ display: 'grid', gridTemplateColumns: adding && variant === 'home' ? 'minmax(0,1.1fr) minmax(0,1fr)' : '1fr', gap: 14, alignItems: 'start' }}>
         {adding && (
           <ScheduleSlotSuggester
+            key={presetTime || 'any'}
+            presetTime={presetTime}
+            onClearPreset={() => setPresetTime('')}
             date={day}
             habits={habits}
             routines={routines}
@@ -193,7 +217,7 @@ export default function DayPlanner({ userId, date, habits = [], routines = [], c
             existingBlocks={blocks}
             calendarConnected={cal.status === 'connected'}
             onScheduled={handleScheduled}
-            onClose={() => setAdding(false)}
+            onClose={() => { setAdding(false); setPresetTime(''); }}
           />
         )}
         <DayTimeline
@@ -202,6 +226,7 @@ export default function DayPlanner({ userId, date, habits = [], routines = [], c
           blocks={blocks}
           onToggle={handleToggle}
           onRemove={handleRemove}
+          onSlotClick={handleSlotClick}
           maxHeight={variant === 'home' ? 420 : 480}
         />
       </div>

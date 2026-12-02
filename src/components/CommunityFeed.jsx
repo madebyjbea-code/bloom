@@ -3,6 +3,8 @@
 import { useState, useEffect } from 'react';
 import { supabase } from '../lib/supabase';
 import { useStore } from '../lib/store';
+import { buildAvatarUrl } from '../lib/avatarUrl';
+import AvatarCircle from './AvatarCircle';
 
 const ADMIN_USER_ID = '3f5a0efe-6932-4821-b7fa-334a8f0bffc3';
 
@@ -12,6 +14,7 @@ const POST_CATEGORIES = [
   { key: 'beauty',      label: '✨ Beauty & Care', color: '#9e7a8a' },
   { key: 'milestone',   label: '🏆 Member Win',   color: '#8a7a5a' },
   { key: 'science',     label: '🔬 Science',       color: '#5a7a9e' },
+  { key: 'challenge',   label: '🎯 Weekly challenge', color: '#9a6810' }, // newest one is pinned on the Pulse
 ];
 
 const FILTER_TABS = [
@@ -41,6 +44,28 @@ export default function CommunityFeed() {
   const userId  = useStore(s => s.userId);
   const name    = useStore(s => s.name);
   const avEmoji = useStore(s => s.avatarEmoji);
+  // Same avatar as Profile/Home (skin, hair, mood from health)
+  const avatarSkin      = useStore(s => s.avatarSkin);
+  const avatarHair      = useStore(s => s.avatarHair);
+  const avatarHairColor = useStore(s => s.avatarHairColor);
+  const avatarEyes      = useStore(s => s.avatarEyes);
+  const avatarBg        = useStore(s => s.avatarBg);
+  const avatarAccessory = useStore(s => s.avatarAccessory);
+  const health          = useStore(s => s.health);
+  const isRestDayToday  = useStore(s => s.isRestDayToday);
+  const myAvatarUrl = buildAvatarUrl({ name, avatarSkin, avatarHair, avatarHairColor, avatarEyes, avatarBg, avatarAccessory, health, isRestDayToday });
+  // Own posts always show your current avatar; others show the one saved on the post
+  const urlFor = (row) => (row.user_id === userId ? myAvatarUrl : row.user_avatar_url || null);
+
+  // Insert with the avatar URL; if the user_avatar_url column hasn't been
+  // added yet (migration not run), retry without it so posting never breaks.
+  async function insertPost(row) {
+    let res = await supabase.from('community_posts').insert({ ...row, user_avatar_url: myAvatarUrl }).select().single();
+    if (res.error && /user_avatar_url/.test(res.error.message || '')) {
+      res = await supabase.from('community_posts').insert(row).select().single();
+    }
+    return res;
+  }
 
   const isAdmin = userId === ADMIN_USER_ID;
 
@@ -95,18 +120,14 @@ export default function CommunityFeed() {
   async function submitPost() {
     if (!postText.trim() || !userId || !isAdmin) return;
     setPosting(true);
-    const { data, error } = await supabase
-      .from('community_posts')
-      .insert({
+    const { data, error } = await insertPost({
         user_id: userId,
         user_name: name || 'J Bea',
         user_avatar_emoji: avEmoji || '🌿',
         content: postText.trim(),
         post_type: postCategory,
         parent_id: null,
-      })
-      .select()
-      .single();
+      });
     if (data && !error) {
       setPosts(prev => [data, ...prev]);
       setPostText('');
@@ -118,18 +139,14 @@ export default function CommunityFeed() {
     const text = (commentText[postId] || '').trim();
     if (!text || !userId) return;
     setSubmittingComment(postId);
-    const { data, error } = await supabase
-      .from('community_posts')
-      .insert({
+    const { data, error } = await insertPost({
         user_id: userId,
         user_name: name || 'Anonymous',
         user_avatar_emoji: avEmoji || '🌱',
         content: text,
         post_type: 'comment',
         parent_id: postId,
-      })
-      .select()
-      .single();
+      });
     if (data && !error) {
       setComments(prev => ({ ...prev, [postId]: [...(prev[postId] || []), data] }));
       setCommentText(prev => ({ ...prev, [postId]: '' }));
@@ -194,16 +211,14 @@ export default function CommunityFeed() {
   return (
     <div style={{ background: 'white', border: '1.5px solid #e8e4de', borderRadius: 20, padding: 22 }}>
       <div style={{ fontSize: 10, fontWeight: 600, textTransform: 'uppercase', letterSpacing: '1.2px', color: '#888', marginBottom: 16 }}>
-        Community · Spring Wellness Program
+        From J Bea · posts &amp; replies
       </div>
 
       {/* Admin post input */}
       {isAdmin && (
         <div style={{ marginBottom: 18 }}>
           <div style={{ display: 'flex', gap: 10, alignItems: 'flex-start' }}>
-            <div style={{ width: 34, height: 34, borderRadius: '50%', background: '#f3f8f3', border: '2px solid #8aad8a', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 18, flexShrink: 0 }}>
-              {avEmoji || '🌿'}
-            </div>
+            <AvatarCircle url={myAvatarUrl} emoji={avEmoji || '🌿'} size={34} ring="#8aad8a" />
             <div style={{ flex: 1 }}>
               <textarea
                 value={postText}
@@ -261,9 +276,7 @@ export default function CommunityFeed() {
           return (
             <div key={post.id} style={{ borderRadius: 14, border: '1px solid #e8e4de', overflow: 'hidden' }}>
               <div style={{ display: 'flex', gap: 10, padding: 14, background: typeBg(post.post_type) }}>
-                <div style={{ width: 36, height: 36, borderRadius: '50%', background: '#e8d9c4', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 20, flexShrink: 0 }}>
-                  {post.user_avatar_emoji || '🌱'}
-                </div>
+                <AvatarCircle url={urlFor(post)} emoji={post.user_avatar_emoji || '🌱'} size={36} />
                 <div style={{ flex: 1, minWidth: 0 }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 7, marginBottom: 4, flexWrap: 'wrap' }}>
                     <span style={{ fontSize: 13, fontWeight: 600, color: '#2a2a2a' }}>{post.user_name || 'Anonymous'}</span>
@@ -330,9 +343,7 @@ export default function CommunityFeed() {
                     <div style={{ padding: '10px 14px 6px', display: 'flex', flexDirection: 'column', gap: 8 }}>
                       {postComments.map(c => (
                         <div key={c.id} style={{ display: 'flex', gap: 8, alignItems: 'flex-start' }}>
-                          <div style={{ width: 28, height: 28, borderRadius: '50%', background: '#f0ece6', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 14, flexShrink: 0 }}>
-                            {c.user_avatar_emoji || '🌱'}
-                          </div>
+                          <AvatarCircle url={urlFor(c)} emoji={c.user_avatar_emoji || '🌱'} size={28} bg="#f0ece6" />
                           <div style={{ flex: 1, background: '#f7f3ed', borderRadius: 10, padding: '8px 12px' }}>
                             <div style={{ fontSize: 11, fontWeight: 600, color: '#2a2a2a', marginBottom: 2 }}>{c.user_name}</div>
                             <div style={{ fontSize: 12, color: '#555', lineHeight: 1.5 }}>{c.content}</div>
@@ -343,9 +354,7 @@ export default function CommunityFeed() {
                     </div>
                   )}
                   <div style={{ padding: '10px 14px 12px', display: 'flex', gap: 8, alignItems: 'center' }}>
-                    <div style={{ width: 28, height: 28, borderRadius: '50%', background: '#f0ece6', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 14, flexShrink: 0 }}>
-                      {avEmoji || '🌱'}
-                    </div>
+                    <AvatarCircle url={myAvatarUrl} emoji={avEmoji || '🌱'} size={28} bg="#f0ece6" />
                     <input
                       value={commentText[post.id] || ''}
                       onChange={e => setCommentText(prev => ({ ...prev, [post.id]: e.target.value }))}

@@ -2,6 +2,7 @@
 
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
+import { getAppUser } from '../../../../lib/serverAuth';
 
 const supabase = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_URL || '',
@@ -10,11 +11,9 @@ const supabase = createClient(
 
 export async function GET(request: NextRequest) {
   try {
-    const userId = request.nextUrl.searchParams.get('userId');
-
-    if (!userId) {
-      return NextResponse.json({ error: 'Missing userId' }, { status: 400 });
-    }
+    const me = await getAppUser(request);
+    if (!me?.userId) return NextResponse.json({ error: 'Not signed in' }, { status: 401 });
+    const userId = me.userId;
 
     const { data: user } = await supabase
       .from('users')

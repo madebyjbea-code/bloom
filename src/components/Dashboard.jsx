@@ -1,18 +1,26 @@
 'use client';
 
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
 import { supabase } from '../lib/supabase';
 import { getHabitsForUser, getCurrentWeek, getDayOfWeek, ARCHETYPE_INFO } from '../lib/springProgram';
 import { SUGGESTED_HABITS_TO_BUILD, createGoal, getGoals, logGoalInstance, getGoalWeekCount, getWeekStart } from '../lib/goalsTasks';
 import { useStore } from '../lib/store';
 import { getMoodExpression } from '../lib/avatarMood';
 import CommunityFeed from './CommunityFeed';
+import CohortPulse from './CohortPulse';
+import AvatarCircle from './AvatarCircle';
+import ConnectionLogModal from './ConnectionLogModal';
+import { getConnections, addConnection } from '../lib/connection';
+import PlanPillarModal from './PlanPillarModal';
+import { getPlannedTimes, fmtTime } from '../lib/pillarPlans';
+import { getMinimums, syncPillarDay, pullPillarHistory, backfillLocalHistory } from '../lib/pillars';
+import { buildAvatarUrl } from '../lib/avatarUrl';
 import ProgressStats from './ProgressStats';
 import CustomHabitModal from './CustomHabitModal';
 import FeedbackModal from './FeedbackModal';
 import TabRoadmap from './TabRoadmap';
 import TabCourses from './TabCourses';
-import TabBadHabits from './TabBadHabits';
+import TabBadHabits, { RestDayToggle } from './TabBadHabits';
 import BadHabitModal from './BadHabitModal';
 import QuizAnalytics from './QuizAnalytics';
 import TabHabitReview from './TabHabitReview';
@@ -22,15 +30,26 @@ import TabCompanion from './TabCompanion';
 import EnergyModeModal, { ModeEditor } from './EnergyModeModal';
 import SleepLogModal from './SleepLogModal';
 import WeeklyReflectionModal from './WeeklyReflectionModal';
-import { shouldTriggerReflection, getWeekStartStr } from '../lib/weeklyReflection';
+import { reflectionDueWeek, reflectionWeekForManualOpen, describeSchedule, getWeekStartStr } from '../lib/weeklyReflection';
 import DayPlanner from './DayPlanner';
 import HealthBreakdownModal from './HealthBreakdownModal';
 import { localDateStr } from '../lib/scheduleStorage';
 import CalendarConnectionModal from './CalendarConnectionModal';  // if using modal separately
 import { getCalendarEvents } from '../lib/calendarIntegration';
 import DailySchedulingPrompt from './DailySchedulingPrompt';
-// Calendar & scheduling is hidden unless NEXT_PUBLIC_ENABLE_SCHEDULING=true (set it for Preview in Vercel)
-const SCHEDULING_ENABLED = process.env.NEXT_PUBLIC_ENABLE_SCHEDULING === 'true';
+// Calendar & scheduling: admin-only beta in the live app (see lib/features.js).
+// Everyone gets it once NEXT_PUBLIC_ENABLE_SCHEDULING=true is set in Vercel.
+import { canUse, isBetaFor } from '../lib/features';
+import { pillarInfo } from '../lib/habitPillars';
+import { getAccessState, isLocked, FREE_TABS } from '../lib/access';
+import FreshStartModal from './FreshStartModal';
+import AdminPanel from './AdminPanel';
+import TabPillarGoals from './TabPillarGoals';
+import RetakeQuiz from './RetakeQuiz';
+import { fitHabits, memberResultLabel } from '../lib/quiz';
+import { getPlanAnswers, deletePlanAnswers } from '../lib/planAnswers';
+import { authFetch, signOutEverywhere } from '../lib/authClient';
+import { UpgradeModal, ProgramBanner, FreeBanner, LockedTab, RestingCompanion, PlanSettings } from './AccessUI';
 import { saveGoogleCalendarTokens } from '../lib/calendarIntegration';
 
 
@@ -75,6 +94,15 @@ const ROUTINES = {
   },
 };
 
+// Green Energy causes. Pledges only for now — swap in real partner names
+// once the donation pool and partners are chosen (see the spec).
+const PLANET_CAUSES = [
+  { name: 'Trees & nature', emoji: '🌳' },
+  { name: 'Oceans & water', emoji: '🌊' },
+  { name: 'A local Dutch project', emoji: '🏡' },
+];
+const PLEDGE_NOTE = 'Pledges, not payments yet: no money moves today. When the WELL donation pool starts, a share of revenue is donated each month, split between causes by how the cohort pledged.';
+
 // Shop items — SVG-renderable accessories only
 const SHOP_ITEMS = [
   { key: 'bow',           name: 'Floral Bow',    icon: '🎀', cost: 2000,  ge: 0 },
@@ -113,15 +141,17 @@ const NAV = [
 const GROUPS = {
   habits: [
     { key: 'habits',   icon: '✅', label: 'Habits' },
+    { key: 'goals',    icon: '🎯', label: 'Goals' },
     { key: 'routines', icon: '⏱', label: 'Routines' },
     { key: 'science',  icon: '🔬', label: 'Science' },
   ],
   more: [
-    ...(SCHEDULING_ENABLED ? [{ key: 'planner',   icon: '📅', label: 'Planner' }] : []),
-    { key: 'community', icon: '👥', label: 'Community' },
-    { key: 'courses',   icon: '📚', label: 'Courses' },
+    { key: 'planner',   icon: '📅', label: 'Planner', feature: 'scheduling' }, // filtered per user in SubNav
+    { key: 'community', icon: '🌱', label: 'Cohort' },
+    { key: 'courses',   icon: '📚', label: 'Courses', feature: 'programs' },
     { key: 'planet',    icon: '🌍', label: 'Planet' },
     { key: 'roadmap',   icon: '🗺️', label: 'Roadmap' },
+    { key: 'admin',     icon: '🛠️', label: 'Admin', adminOnly: true },  // only the admin account sees this
   ],
 };
 
@@ -254,23 +284,30 @@ function ReflModal({ week, refl, setRefl, submitRefl }) {
 // Thresholds required to reach 100% health.
 // Shown in the stats modal so users know exactly what to aim for.
 const PILLAR_THRESHOLDS = {
-  water:       { hit: (v) => v >= 2.5,           label: '2.5L water'        },
-  mindfulness: { hit: (v) => v >= 10,             label: '10 min mindfulness' },
-  movement:    { hit: (v) => v >= 15,             label: '15 min movement'   },
-  sleep:       { hit: (v) => v >= 6,              label: '6+ hours sleep'    },
+  // Minimums come from lib/pillars (per member, defaults 2.5 L / 10 / 15 / 6 h / 1)
+  water:       { hit: (v) => v >= getMinimums().water,       label: '2.5L water'        },
+  mindfulness: { hit: (v) => v >= getMinimums().mindfulness, label: '10 min mindfulness' },
+  movement:    { hit: (v) => v >= getMinimums().movement,    label: '15 min movement'   },
+  sleep:       { hit: (v) => v >= getMinimums().sleep,       label: '6+ hours sleep'    },
+  connection:  { hit: (v) => v >= getMinimums().connection,  label: '1 connection moment' },
 };
 
 const STAT_GOALS = {
   water:       { icon:'💧', label:'Hydration', reward:1, type:'add', min:0,
                  increments:[{amt:0.25,label:'Glass +250ml'},{amt:0.5,label:'Bottle +500ml'}],
                  fmt:(v)=>`${trimNum(v)}L`, hit:PILLAR_THRESHOLDS.water.hit, goalText:'2.5L' },
-  mindfulness: { icon:'🧘', label:'Mindfulness', reward:2, type:'add', min:0,
+  mindfulness: { icon:'🧘', label:'Mindfulness', reward:2, type:'add', min:0, exact:true,
                  increments:[{amt:5,label:'+5 min'},{amt:10,label:'+10 min'}],
                  fmt:(v)=>`${trimNum(v)} min`, hit:PILLAR_THRESHOLDS.mindfulness.hit, goalText:'10 min' },
   movement:    { icon:'🏃', label:'Movement', reward:1, type:'add', min:0, exact:true,
                  increments:[{amt:10,label:'+10 min'},{amt:30,label:'+30 min'}],
                  fmt:(v)=>`${v} min`, hit:PILLAR_THRESHOLDS.movement.hit, goalText:'15 min' },
   // Sleep logged via sleep card on Home (SleepLogModal) — not in this modal
+  // Connection logged via its own modal (ConnectionLogModal); value = moments today.
+  // Rewards health once/day like the others; not yet part of the 100% cap
+  // (that changes with the six-pillar restructure).
+  connection:  { icon:'🤝', label:'Connection', reward:1, type:'count', min:0,
+                 fmt:(v)=>`${v} moment${Number(v)===1?'':'s'}`, hit:(v)=>Number(v)>=1, goalText:'1 moment' },
 };
 const STAT_ORDER = ['water','mindfulness','movement'];
 function trimNum(n){ return Number.isInteger(Number(n)) ? String(Number(n)) : String(Number(Number(n).toFixed(2))); }
@@ -281,7 +318,11 @@ const PILL = {
   color:'#3a6a3a', whiteSpace:'nowrap',
 };
 
-function StatsLogModal({ manualStats, setManualStats, awardStatHealth, setStatsLogOpen }) {
+function StatsLogModal({ manualStats, saveStats, setStatsLogOpen, focusKey = null }) {
+  // focusKey = one pillar ('water' | 'mindfulness' | 'movement') → opens just that logger,
+  // the same way the sleep card opens its own modal. null = all three (legacy view).
+  const keys = focusKey && STAT_GOALS[focusKey] ? [focusKey] : STAT_ORDER;
+  const focus = focusKey && STAT_GOALS[focusKey] ? STAT_GOALS[focusKey] : null;
   const today = new Date().toISOString().split('T')[0];
   const val = (k) => Number(manualStats[k] || 0);
 
@@ -290,27 +331,18 @@ function StatsLogModal({ manualStats, setManualStats, awardStatHealth, setStatsL
     let v = Math.max(g.min ?? 0, raw);
     if (g.max != null) v = Math.min(g.max, v);
     v = Number(v.toFixed(2));
-    const updated = { ...manualStats, date: today, [key]: v };
-    const afterAward = await awardStatHealth(updated);
-    setManualStats(afterAward);
-    localStorage.setItem('bloom-daily-stats', JSON.stringify(afterAward));
-    // Also write to date-keyed log so weekly reflection can read history
-    try {
-      const log = JSON.parse(localStorage.getItem('bloom-daily-stats-log') || '{}');
-      log[today] = { water: afterAward.water, mindfulness: afterAward.mindfulness, movement: afterAward.movement, sleep: afterAward.sleep };
-      localStorage.setItem('bloom-daily-stats-log', JSON.stringify(log));
-    } catch {}
+    await saveStats({ ...manualStats, date: today, [key]: v });
   }
 
   return (
     <div onClick={()=>setStatsLogOpen(false)} style={{position:'fixed',inset:0,background:'rgba(0,0,0,0.5)',display:'flex',alignItems:'center',justifyContent:'center',zIndex:200}}>
       <div onClick={e=>e.stopPropagation()} style={{background:'white',borderRadius:24,padding:28,width:440,maxWidth:'95vw',maxHeight:'90vh',overflowY:'auto'}}>
         <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:6}}>
-          <h2 style={{fontFamily:'Instrument Serif,serif',fontSize:22}}>Today&apos;s wellbeing</h2>
+          <h2 style={{fontFamily:'Instrument Serif,serif',fontSize:22}}>{focus ? `${focus.icon} ${focus.label}` : <>Today&apos;s wellbeing</>}</h2>
           <button onClick={()=>setStatsLogOpen(false)} style={{width:30,height:30,borderRadius:'50%',border:'1.5px solid #e8e4de',background:'transparent',cursor:'pointer',fontSize:15}}>✕</button>
         </div>
-        {/* 100% health requirements — always visible so users know exactly what to aim for */}
-        <div style={{background:'linear-gradient(135deg,#f3f8f3,#e8f0e8)',border:'1.5px solid #b5ceb5',borderRadius:14,padding:'12px 14px',marginBottom:16}}>
+        {/* 100% health requirements — shown in the all-pillars view only */}
+        {!focus && <div style={{background:'linear-gradient(135deg,#f3f8f3,#e8f0e8)',border:'1.5px solid #b5ceb5',borderRadius:14,padding:'12px 14px',marginBottom:16}}>
           <div style={{fontSize:11,fontWeight:700,textTransform:'uppercase',letterSpacing:'0.8px',color:'#5a7a5a',marginBottom:8}}>To reach 100% health today</div>
           <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:6}}>
             {[
@@ -338,10 +370,10 @@ function StatsLogModal({ manualStats, setManualStats, awardStatHealth, setStatsL
           <div style={{fontSize:11,color:'#7a9a7a',marginTop:10,paddingTop:8,borderTop:'1px solid #c5ddc5'}}>
             + always −5% health if no meals logged in Nourish today
           </div>
-        </div>
-        <p style={{fontSize:13,color:'#888',marginBottom:16}}>Log as you go — each goal earns health ❤️</p>
+        </div>}
+        <p style={{fontSize:13,color:'#888',marginBottom:16}}>{focus ? `Target ${focus.goalText} today · earns +${focus.reward} health ❤️ once` : 'Log as you go — each goal earns health ❤️'}</p>
         <div style={{display:'flex',flexDirection:'column',gap:14}}>
-          {STAT_ORDER.map(key=>{
+          {keys.map(key=>{
             const g = STAT_GOALS[key];
             const v = val(key);
             const done = g.hit(v);
@@ -370,7 +402,7 @@ function StatsLogModal({ manualStats, setManualStats, awardStatHealth, setStatsL
                         <button key={inc.label} onClick={()=>applyChange(key, v + inc.amt)} style={PILL}>{inc.label}</button>
                       ))}
                       {g.exact && (
-                        <input type="number" inputMode="numeric" placeholder="exact"
+                        <input type="number" inputMode="decimal" placeholder="exact"
                           onKeyDown={e=>{ if(e.key==='Enter' && e.target.value){ applyChange(key, parseFloat(e.target.value)); e.target.value=''; e.target.blur(); } }}
                           onBlur={e=>{ if(e.target.value){ applyChange(key, parseFloat(e.target.value)); e.target.value=''; } }}
                           style={{width:80,padding:'7px 10px',border:'1.5px solid #e8e4de',borderRadius:99,fontSize:13,fontFamily:'DM Sans,sans-serif',outline:'none',color:'#2a2a2a'}} />
@@ -549,7 +581,7 @@ function HabitIntroModal({ onClose }) {
         <div style={{fontSize:48,marginBottom:16}}>🌿</div>
         <h2 style={{fontFamily:'Instrument Serif,serif',fontSize:26,marginBottom:12,color:'#1a1a1a'}}>How habits work here</h2>
         <p style={{fontSize:14,color:'#5a7a5a',lineHeight:1.7,marginBottom:22}}>
-          Bloom treats habits as something you earn, not something you're assigned.
+          WELL treats habits as something you earn, not something you're assigned.
         </p>
         <div style={{background:'white',borderRadius:16,padding:20,marginBottom:22,textAlign:'left'}}>
           <div style={{display:'flex',flexDirection:'column',gap:16}}>
@@ -603,7 +635,12 @@ export default function Dashboard() {
   const [day, setDay]               = useState(1);
   const [customHabitOpen, setCustomHabitOpen] = useState(false);
   const [feedbackOpen, setFeedbackOpen]       = useState(false);
-  const [statsLogOpen, setStatsLogOpen] = useState(false);
+  const [connectionOpen, setConnectionOpen] = useState(false);
+  const [planPillar, setPlanPillar] = useState(null); // { key, label, icon } → "＋ Plan it" sheet
+  const [autoRoutine, setAutoRoutine] = useState(null); // { key, t } handed to the Routines tab
+  const [progressOpen, setProgressOpen] = useState(false); // Progress view — the reflection summary, any week
+  const [connToday, setConnToday] = useState(() => { try { return getConnections(); } catch { return []; } });
+  const [statsLogOpen, setStatsLogOpen] = useState(false); // false | true (all pillars) | 'water' | 'mindfulness' | 'movement'
   const [healthInfoOpen, setHealthInfoOpen] = useState(false);
   const [manualStats, setManualStats] = useState(() => {
     try {
@@ -659,6 +696,11 @@ export default function Dashboard() {
   const [weekSleepEntries, setWeekSleepEntries] = useState([]);
   const [weeklyReflOpen, setWeeklyReflOpen] = useState(false);
   const [reflScheduleSetup, setReflScheduleSetup] = useState(false); // show schedule picker first
+  const [reflWeek, setReflWeek] = useState(null);         // which Mon–Sun week the open reflection covers
+  const [reflAuto, setReflAuto] = useState(false);        // opened by the schedule (vs the button)
+  const [reflSchedule, setReflSchedule] = useState(() => {
+    try { return JSON.parse(localStorage.getItem('bloom-reflection-schedule') || 'null'); } catch { return null; }
+  });
 
   const [routine, setRoutine]   = useState(null);
   const [rStep, setRStep]       = useState(0);
@@ -705,10 +747,26 @@ export default function Dashboard() {
   const badHabits       = useStore(s=>s.badHabits);
 
   const isAdmin = userId === ADMIN_USER_ID;
+  const canSchedule = canUse('scheduling', userId);      // admin-only until launched
+  const schedulingBeta = isBetaFor('scheduling', userId); // admin sees a "beta" tag
 
-  const arch = (archetypeKey && ARCHETYPE_INFO[archetypeKey])
+  // ── Product ladder: free / program / premium (see lib/access.ts) ──
+  // null while loading → treated as full access so nothing flickers locked.
+  const [access, setAccess] = useState(null);
+  const [upgradeOpen, setUpgradeOpen] = useState(false);
+  const loadAccess = useCallback(()=>{ getAccessState(userId, isAdmin).then(setAccess).catch(()=>{}); }, [userId, isAdmin]);
+  useEffect(()=>{ loadAccess(); }, [loadAccess]);
+  const isFree = access?.tier === 'free';
+  const openUpgrade = ()=>setUpgradeOpen(true);
+
+  // The member's quiz result ("Flex, in a changing season"); older members see
+  // their archetype translated until they retake the quiz.
+  const [resultLabel, setResultLabel] = useState(null);
+  const [retakeOpen, setRetakeOpen] = useState(false);
+  const archBase = (archetypeKey && ARCHETYPE_INFO[archetypeKey])
     ? ARCHETYPE_INFO[archetypeKey]
     : { name: archetypeName||'Wellness Journey', icon: archetypeIcon||'🌿' };
+  const arch = resultLabel ? { name: resultLabel, icon: '🌿' } : archBase;
 
   const lvMap = { foundation:'Foundation', building:'Building', optimization:'Optimisation' };
 
@@ -738,7 +796,10 @@ export default function Dashboard() {
     toast("✓ Released — restore it from the removed list whenever you're ready");
   }
 
-  const baseHabits = habits.filter(h => !removedHabits.includes(h.key));
+  // "Start fresh → empty list": program habits hidden until they pick some again
+  const [blankSlate, setBlankSlate] = useState(()=>{ try{ return localStorage.getItem('bloom-blank-slate')==='1'; }catch{ return false; } });
+  const [freshOpen, setFreshOpen] = useState(false);
+  const baseHabits = blankSlate ? [] : habits.filter(h => !removedHabits.includes(h.key));
   const allHabits = (() => {
     if (!energyModeSetupDone || !energyMode || !habitsByMode) return [...baseHabits, ...customHabits];
     const modeKeys = habitsByMode[energyMode] || [];
@@ -788,8 +849,23 @@ export default function Dashboard() {
   // from the Goals tab (or anywhere else) never gets reflected back here,
   // since nothing else ever tells this list to recompute.
   useEffect(()=>{
-    if(userId && tab==='dashboard'){ loadSuggestedHabits(); loadLinkedGoals(); }
+    if(userId && tab==='dashboard'){ loadSuggestedHabits(); loadLinkedGoals(); checkReflectionDue(); }
   },[tab, userId]);
+
+  // Cohort Pulse: share today's covered pillars (keys only — no amounts or
+  // notes) so the Pulse can show anonymous counts. Only sends on change.
+  const lastCheckinSig = useRef('');
+  useEffect(()=>{
+    if(!userId) return;
+    const covered = pillarStatus().filter(p=>p.met).map(p=>p.key);
+    const d = new Date().toISOString().split('T')[0];
+    const sig = `${d}|${covered.join(',')}`;
+    if(!covered.length || sig===lastCheckinSig.current) return;
+    lastCheckinSig.current = sig;
+    (async()=>{ try {
+      await supabase.from('pillar_checkins').upsert({ user_id:userId, date:d, pillars:covered, covered:covered.length, updated_at:new Date().toISOString() }, { onConflict:'user_id,date' });
+    } catch {} })();
+  },[userId, manualStats, connToday, todaySleep, tab]);
 
   // Handle Google Calendar OAuth callback — tokens arrive in the URL after connecting.
   // Saves them, then reloads a clean URL so the day planner fetches fresh events.
@@ -805,8 +881,9 @@ export default function Dashboard() {
   },[userId]);
 
   // ── Award health when a self-care goal is reached (once/day per stat) ──
-  // The 4 pillars that must all be recorded before health can reach 100
-  const CORE_PILLARS = ['water', 'mindfulness', 'movement', 'sleep'];
+  // Full marks = all six pillars. These five are logged on Home; the sixth
+  // (Nourish = a meal logged) is the separate −5 below.
+  const CORE_PILLARS = ['water', 'mindfulness', 'movement', 'sleep', 'connection'];
 
   function corePillarsCap(stats) {
     // Step 1: pillars determine the base ceiling (90 or 100)
@@ -858,7 +935,7 @@ export default function Dashboard() {
       }
     }
     if (!gained) return stats;
-    // Cap at 99 unless all 4 pillars have been recorded today
+    // Cap at 90 unless all pillars have been recorded today
     const cap = corePillarsCap(stats);
     const nh = Math.min(cap, health + gained);
     setStats({ health: nh });
@@ -870,11 +947,52 @@ export default function Dashboard() {
       : `${labels.length} goals reached · +${gained} health ❤️`);
     // If they just hit 99 with all habits done, nudge them to log pillars
     if (cap <= 90) {
-      setTimeout(() => toast('💡 Hit 2.5L water · 10 min mindfulness · 15 min movement to unlock health above 90%'), 2500);
+      setTimeout(() => toast('💡 Cover all 6 pillars to unlock health above 90% — tap your avatar for what’s left'), 2500);
     } else if (cap === 95) {
       setTimeout(() => toast('🍽️ Log a meal in Nourish to reach 100% health'), 2500);
     }
     return { ...stats, awarded };
+  }
+
+  // Connection moments changed → keep today's stats + history log in step
+  async function onConnectionsChanged(list){
+    setConnToday(list);
+    await saveStats({ ...manualStats, connection: list.length }, list);
+  }
+
+  // ── One place that saves today's pillar amounts: health reward, today's
+  // stats, the date-keyed history (reflection/progress) and Supabase
+  // (pillar_daily, so it follows you to a new device).
+  async function saveStats(updated, connectionList = null){
+    const today = new Date().toISOString().split('T')[0];
+    const afterAward = await awardStatHealth({ ...updated, date: today });
+    setManualStats(afterAward);
+    const pick = {};
+    ['water','mindfulness','movement','sleep','connection'].forEach(k=>{ if(afterAward[k]!=null) pick[k]=afterAward[k]; });
+    let meals = 0;
+    try {
+      localStorage.setItem('bloom-daily-stats', JSON.stringify(afterAward));
+      const log = JSON.parse(localStorage.getItem('bloom-daily-stats-log') || '{}');
+      log[today] = { ...(log[today]||{}), ...pick };
+      localStorage.setItem('bloom-daily-stats-log', JSON.stringify(log));
+      const foods = (JSON.parse(localStorage.getItem('bloom-nourish-foods')||'{}')[today])||[];
+      meals = new Set(foods.map(f=>f.mealId||f.meal||f.id)).size;
+    } catch {}
+    syncPillarDay(userId, today, pick, { connection: connectionList || getConnections(), nourish: meals });
+    return afterAward;
+  }
+
+  // Add to a pillar from elsewhere (a routine step finished, a goal habit…)
+  async function bumpPillar(key, amount, step=null){
+    if(!amount) return;
+    if(key==='connection'){
+      const c = step?.connection || { kind:'self', type:'other' };
+      const list = addConnection({ kind:c.kind, type:c.type, note: c.type==='other' ? (step?.name || 'From a routine') : '' });
+      await onConnectionsChanged(list);
+      return;
+    }
+    const cur = Number(manualStats[key]||0);
+    await saveStats({ ...manualStats, [key]: Number((cur + Number(amount)).toFixed(2)) });
   }
 
   // ── Show yourself some love tap mechanic ──
@@ -910,6 +1028,13 @@ export default function Dashboard() {
       if (userId) { try { await supabase.from('user_stats').update({ health: nh }).eq('user_id', userId); } catch {} }
       toast('💕 10 taps of self-love · +1 health!');
     }
+  }
+
+  // Coins for reaching a goal (and other small celebrations)
+  async function rewardCoins(n){
+    const nc=(useStore.getState().coins||0)+n;
+    setStats({coins:nc});
+    if(userId){ try{ await supabase.from('user_stats').update({coins:nc}).eq('user_id',userId); }catch{} }
   }
 
   // ── Buy or activate a scenery ──
@@ -959,12 +1084,17 @@ export default function Dashboard() {
         const displayWeek = inSustainMode ? 4 : Math.min(w, 4);
         setWeek(displayWeek);
         setDay(d);
-        if(!inSustainMode && d===1&&w>1&&w<=4&&(u.current_week||1)<w){
-          const {data:r}=await supabase.from('weekly_reflections').select('id').eq('user_id',userId).eq('week_number',w-1).single();
-          if(!r) setReflOpen(true);
+        // (The old Week 1–4 reflection pop-up is retired: the weekly
+        //  reflection and seasonal check-ins replace it.)
+        const src = u.archetype_key||archetypeKey||u.chronotype||'steadybuilder';
+        let planHabits = getHabitsForUser(src, displayWeek);
+        // New quiz: fit the program to their time, focus pillars and (with consent) barriers
+        if(u.quiz_habit_count){
+          const pa = await getPlanAnswers(userId);
+          planHabits = fitHabits(planHabits, { habitCount:u.quiz_habit_count, focus:u.focus_pillars||[], barriers: pa?.consent ? (pa.barriers||[]) : [] });
         }
-        const src = archetypeKey||u.chronotype||'steadybuilder';
-        setHabits(getHabitsForUser(src, displayWeek));
+        setHabits(planHabits);
+        setResultLabel(memberResultLabel(u));
         if((u.current_week||1)!==displayWeek && !inSustainMode) await supabase.from('users').update({current_week:displayWeek}).eq('id',userId);
       }
       const {data:st}=await supabase.from('user_stats').select('*').eq('user_id',userId).single();
@@ -1001,23 +1131,52 @@ export default function Dashboard() {
       } catch {}
 
       // ── Reflection trigger ─────────────────────────────────
+      checkReflectionDue();
+
+      // ── Pillars from other devices: merge Supabase history into this one,
+      // then (once per device) upload anything that only lived here.
       try {
-        const scheduleRaw = localStorage.getItem('bloom-reflection-schedule');
-        if (!scheduleRaw) {
-          // First time — check if setup needed
-          const lastWeek = localStorage.getItem('bloom-last-reflection-week');
-          if (!lastWeek) setReflScheduleSetup(true); // will open modal with setup screen
-        } else {
-          const { day, time } = JSON.parse(scheduleRaw);
-          const lastWeek = localStorage.getItem('bloom-last-reflection-week');
-          if (shouldTriggerReflection(day, time, lastWeek)) {
-            setWeeklyReflOpen(true);
-          }
+        const remoteToday = await pullPillarHistory(userId);
+        if (remoteToday) {
+          setManualStats(prev => {
+            const merged = { ...prev };
+            ['water','mindfulness','movement','sleep','connection'].forEach(k=>{ if(remoteToday[k]!=null) merged[k]=Math.max(Number(prev[k]||0), Number(remoteToday[k])); });
+            try { localStorage.setItem('bloom-daily-stats', JSON.stringify(merged)); } catch {}
+            return merged;
+          });
+          setConnToday(getConnections());
         }
+        backfillLocalHistory(userId);
       } catch {}
 
       setLoading(false);
     } catch(e){ console.error(e); setLoading(false); }
+  }
+
+  // ── Weekly reflection: open it when the chosen slot has passed and that
+  // week hasn't been reflected on yet (up to 3 days late). Runs on load and
+  // every time Home is shown, so a PWA left open still gets the prompt.
+  // Closing without saving snoozes it until tomorrow, not forever.
+  function checkReflectionDue(){
+    try {
+      const sched = JSON.parse(localStorage.getItem('bloom-reflection-schedule') || 'null');
+      if (!sched) return;
+      const lastWeek = localStorage.getItem('bloom-last-reflection-week');
+      const due = reflectionDueWeek(sched.day, sched.time, lastWeek);
+      if (!due) return;
+      if (localStorage.getItem('bloom-reflection-snoozed') === `${due}|${localDateStr()}`) return;
+      setReflWeek(due); setReflAuto(true); setReflScheduleSetup(false); setWeeklyReflOpen(true);
+    } catch {}
+  }
+
+  function openReflection(){
+    let sched = null;
+    try { sched = JSON.parse(localStorage.getItem('bloom-reflection-schedule') || 'null'); } catch {}
+    const lastWeek = (()=>{ try { return localStorage.getItem('bloom-last-reflection-week'); } catch { return null; } })();
+    setReflWeek(reflectionWeekForManualOpen(sched, lastWeek));
+    setReflAuto(false);
+    setReflScheduleSetup(!sched); // first time → pick a day before the summary
+    setWeeklyReflOpen(true);
   }
 
   function recordRoutineCompletion(key) {
@@ -1148,6 +1307,45 @@ export default function Dashboard() {
   // ── Demoted habits: any habit with no recent streak gets a goal-styled
   // prompt instead of a checkbox — never silently guessing a frequency for
   // them. Loaded once alongside everything else on userId.
+  // Settings → Start fresh. Clears the plan; never touches logs or history.
+  async function doFreshStart({ habits: resetHabits, habitMode, goals: resetGoals, quitting }){
+    try{
+      if(resetHabits){
+        setRemovedHabits([]);
+        try{ localStorage.removeItem('bloom-removed-habits'); }catch{}
+        useStore.setState({ customHabits: [], energyModeSetupDone: false, habitsByMode: { low: [], normal: [], high: [] } });
+        if(habitMode==='blank'){
+          try{ localStorage.setItem('bloom-blank-slate','1'); }catch{}
+          setBlankSlate(true);
+        } else {
+          try{ localStorage.removeItem('bloom-blank-slate'); }catch{}
+          setBlankSlate(false);
+          if(userId){
+            const now=new Date().toISOString();
+            await supabase.from('users').update({ program_start_date: now, current_week: 1 }).eq('id',userId);
+            try{ await supabase.from('users').update({ sustain_mode: false }).eq('id',userId); }catch{}
+          }
+        }
+      }
+      if(resetGoals && userId){
+        await supabase.from('goals').update({ status: 'archived' }).eq('user_id',userId).eq('status','active');
+      }
+      if(quitting){
+        useStore.setState({ badHabits: [], badHabitLogsToday: {} });
+        if(userId){ try{ await supabase.from('bad_habits').delete().eq('user_id',userId); }catch{} }
+        try{ localStorage.removeItem('bloom-bad-habit-goals'); }catch{}
+      }
+      setFreshOpen(false);
+      toast('🌱 Fresh start — your history is safe');
+      await load();
+      try{ await loadLinkedGoals(); }catch{}
+      setTab('dashboard');
+    }catch(e){
+      console.error('fresh start', e);
+      toast('Something went wrong — nothing in your history was touched');
+    }
+  }
+
   async function loadLinkedGoals(){
     if(!userId) return;
     try{
@@ -1195,6 +1393,17 @@ export default function Dashboard() {
 
   async function logLinkedGoalProgress(goal, isBacklog = false){
     const today = new Date().toISOString().split('T')[0];
+    // Second tap on the same day: it used to log again AND pay coins + health
+    // again. Now it asks, and an extra same-day log only counts toward the
+    // weekly target (some goals, like 3 plant-based meals a week, can happen
+    // twice in a day).
+    const alreadyToday = !isBacklog && goalsLoggedToday.has(goal.id);
+    if(alreadyToday){
+      if(typeof window !== 'undefined' && !window.confirm(`${goal.name} is already logged today. Log another one?`)) return;
+      const ok2 = await logGoalInstance(goal.id, userId);
+      if(ok2){ setLinkedGoalWeekCounts(prev=>({...prev,[goal.id]:(prev[goal.id]||0)+1})); toast(`✓ Extra ${goal.name} logged · counts toward this week`); }
+      return;
+    }
     const ok = await logGoalInstance(goal.id, userId);
     if(ok){
       setLinkedGoalWeekCounts(prev=>({...prev,[goal.id]:(prev[goal.id]||0)+1}));
@@ -1312,14 +1521,39 @@ export default function Dashboard() {
     loadInv(); toast(`✨ ${item.item_name} equipped!`);
   }
 
-  async function donateGE(org,amt){
+  // Green Energy is PLEDGED to a cause, not donated: no money moves yet.
+  // Once the donation pool starts, WELL donates a share of revenue each
+  // month, split between causes by the cohort's pledges (see the spec).
+  async function donateGE(cause,amt){
     if(ge<amt){toast('⚡ Not enough GE!');return;}
     const ng=ge-amt;
     await supabase.from('user_stats').update({green_energy:ng}).eq('user_id',userId);
-    await supabase.from('green_donations').insert({user_id:userId,organization:org,amount_ge:amt});
-    await supabase.from('community_posts').insert({user_id:userId,user_name:name,user_avatar_emoji:avEmoji,post_type:'donation',content:`Donated ${amt} GE to ${org} 🌍`});
-    setStats({greenEnergy:ng}); toast(`🌍 Donated ${amt} GE to ${org}!`); setDonateOpen(false);
+    await supabase.from('green_donations').insert({user_id:userId,organization:cause,amount_ge:amt});
+    await supabase.from('community_posts').insert({user_id:userId,user_name:name,user_avatar_emoji:avEmoji,post_type:'donation',content:`Pledged ${amt} GE to ${cause} 🌍`});
+    setStats({greenEnergy:ng}); toast(`🌍 ${amt} GE pledged to ${cause}`); setDonateOpen(false);
+    loadPlanetStats();
   }
+
+  const [planetStats, setPlanetStats] = useState(null); // { mine, cohortMonth, byCause }
+  async function loadPlanetStats(){
+    try{
+      const monthStart = new Date(); monthStart.setDate(1);
+      const ms = monthStart.toISOString().split('T')[0];
+      const {data:mine} = await supabase.from('green_donations').select('amount_ge').eq('user_id',userId);
+      const mineTotal=(mine||[]).reduce((a,r)=>a+Number(r.amount_ge||0),0);
+      // Group totals as sums only (members can't read each other's pledges)
+      const {data:t,error}=await supabase.rpc('planet_totals',{ p_since: ms });
+      if(!error && t){
+        setPlanetStats({ mine:mineTotal, cohortMonth:Number(t.total||0), byCause:t.by_cause||{} });
+      } else {
+        const {data:month}=await supabase.from('green_donations').select('organization,amount_ge,created_at').gte('created_at', ms);
+        const byCause = {};
+        (month||[]).forEach(r=>{ byCause[r.organization]=(byCause[r.organization]||0)+Number(r.amount_ge||0); });
+        setPlanetStats({ mine:mineTotal, cohortMonth:(month||[]).reduce((a,r)=>a+Number(r.amount_ge||0),0), byCause });
+      }
+    }catch{ setPlanetStats({mine:0,cohortMonth:0,byCause:{}}); }
+  }
+  useEffect(()=>{ if(userId && tab==='planet') loadPlanetStats(); },[tab, userId]);
 
   async function openBacklog(dateStr){
     setBacklogDate(dateStr);
@@ -1416,9 +1650,10 @@ export default function Dashboard() {
     setReflOpen(false); toast(`✨ Week ${prev} complete!`); load();
   }
 
+  // Quick Start → the Routines tab opens this routine with the timer already running
   function startRoutine(key){
-    setRoutine(key); setRStep(0); setRSecs(ROUTINES[key].steps[0].duration*60);
-    setRRunning(false); clearInterval(rTimer.current); setTab('routines');
+    setAutoRoutine({ key, t: Date.now() });
+    setTab('routines');
   }
 
   function toggleTimer(){
@@ -1525,7 +1760,7 @@ export default function Dashboard() {
       <div style={{background:'white',border:'1.5px solid #e8e4de',borderRadius:20,padding:20}}>
         <div style={{fontSize:10,fontWeight:600,textTransform:'uppercase',letterSpacing:'1.2px',color:'#888',marginBottom:14}}>Post to Community</div>
         <div style={{display:'flex',gap:10,alignItems:'flex-start'}}>
-          <div style={{width:34,height:34,borderRadius:'50%',background:'#f3f8f3',border:'2px solid #8aad8a',display:'flex',alignItems:'center',justifyContent:'center',fontSize:18,flexShrink:0}}>{avEmoji||'🌿'}</div>
+          <AvatarCircle size={34} ring="#8aad8a" emoji={avEmoji||'🌿'} url={buildAvatarUrl({ name, avatarSkin, avatarHair, avatarHairColor, avatarEyes, avatarBg, avatarAccessory, health, isRestDayToday })}/>
           <div style={{flex:1}}>
             <textarea value={text} onChange={e=>setText(e.target.value)} placeholder="Share a tip, recipe, science insight, or encouragement..." rows={2}
               style={{width:'100%',padding:'10px 13px',border:'1.5px solid #e8e4de',borderRadius:12,fontSize:13,fontFamily:'DM Sans,sans-serif',outline:'none',color:'#2a2a2a',background:'#f7f3ed',resize:'vertical',transition:'border-color 0.2s',lineHeight:1.5}}
@@ -1595,7 +1830,6 @@ export default function Dashboard() {
         </div>
 
         <div style={{fontFamily:'Instrument Serif,serif',fontSize:17,marginBottom:2}}>{name}</div>
-        <div style={{fontSize:11,color:'rgba(0,0,0,0.5)',marginBottom:2}}>{arch.icon} {arch.name}</div>
         <div style={{fontSize:11,color:'rgba(0,0,0,0.35)',marginBottom:10}}>{moodLabel}</div>
 
         <button onClick={()=>setTab('settings')} style={{fontSize:11,color:'#5a7a5a',background:'rgba(255,255,255,0.5)',border:'1px solid #b5ceb5',borderRadius:99,padding:'4px 12px',cursor:'pointer',fontFamily:'DM Sans,sans-serif',fontWeight:600,marginBottom:12}}>
@@ -1629,12 +1863,13 @@ export default function Dashboard() {
     );
   };
 
-  const HabitsGrid=()=>(
+  // scroll=true → one swipeable row (Home); default grid on the Habits tab
+  const HabitsGrid=({ scroll=false })=>(
     <div style={{background:'white',border:'1.5px solid #e8e4de',borderRadius:20,padding:22}}>
       <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:14,gap:8,flexWrap:'wrap'}}>
         <div style={{display:'flex',alignItems:'center',gap:8,flexWrap:'wrap'}}>
           <div style={{fontSize:10,fontWeight:600,textTransform:'uppercase',letterSpacing:'1.2px',color:'#888'}}>
-            Today&apos;s Habits · {sustainMode ? '🌟 Sustain Mode' : `Week ${week}`} · {arch.icon} {arch.name}
+            Today&apos;s Habits · {sustainMode ? '🌟 Sustain Mode' : `Week ${week}`}
           </div>
           {energyModeSetupDone && energyMode && (() => {
             const cfg = {low:{e:'🌙',c:'#8a7a9e',b:'#f3f0f8'},normal:{e:'🌿',c:'#5a7a5a',b:'#f0f7f0'},high:{e:'⚡',c:'#c4880a',b:'#fdf8ed'}};
@@ -1648,7 +1883,10 @@ export default function Dashboard() {
           ＋ Add habit
         </button>
       </div>
-      <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(230px,1fr))',gap:10}}>
+      <div className={scroll?'habits-scroll':undefined}
+        style={scroll
+          ? {display:'flex',alignItems:'flex-start',gap:10,overflowX:'auto',scrollSnapType:'x mandatory',paddingBottom:6,margin:'0 -4px',paddingLeft:4,paddingRight:4,WebkitOverflowScrolling:'touch'}
+          : {display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(230px,1fr))',gap:10}}>
         {allHabits.map(h=>{
           const d=done.includes(h.key);
           const streak=streaks[h.key]?.current_streak||0;
@@ -1667,9 +1905,11 @@ export default function Dashboard() {
             const pct = Math.min(100, Math.round((count/linkedGoal.weekly_target)*100));
             return(
               <div key={h.key} style={{border:'1.5px solid #d4af6a',borderRadius:13,padding:13,background:'#fdfaf3'}}>
-                <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:8}}>
-                  <div style={{display:'flex',alignItems:'center',gap:6}}><span style={{fontSize:20}}>{h.emoji}</span><span style={{fontSize:13,fontWeight:500}}>{h.name}</span></div>
-                  <div style={{fontSize:10,color:'#c47a2a',fontWeight:700}}>{linkedGoal.consecutive_weeks_hit === 0 && !streaks[h.key]?.longest_streak ? '🌱 building' : '🌱 re-proving'}</div>
+                {/* Name on its own line, labels underneath, so nothing squashes together */}
+                <div style={{display:'flex',alignItems:'center',gap:6,marginBottom:5,minWidth:0}}><span style={{fontSize:20}}>{h.emoji}</span><span style={{fontSize:13,fontWeight:500,lineHeight:1.3}}>{h.name}</span></div>
+                <div style={{display:'flex',gap:5,flexWrap:'wrap',alignItems:'center',marginBottom:8}}>
+                  {(()=>{ const p=pillarInfo(h); return p ? <span style={{fontSize:10,fontWeight:700,color:p.color,background:p.bg,borderRadius:99,padding:'2px 8px'}}>{p.icon} {p.label}</span> : null; })()}
+                  <span style={{fontSize:10,color:'#c47a2a',fontWeight:700,background:'#fbf1df',borderRadius:99,padding:'2px 8px'}}>{linkedGoal.consecutive_weeks_hit === 0 && !streaks[h.key]?.longest_streak ? '🌱 building' : '🌱 re-proving'}</span>
                 </div>
                 <div style={{height:6,background:'#f0ede8',borderRadius:99,overflow:'hidden',marginBottom:7}}>
                   <div style={{height:'100%',width:`${pct}%`,background:'linear-gradient(90deg,#e8c890,#d4af6a)',borderRadius:99}}/>
@@ -1754,6 +1994,7 @@ export default function Dashboard() {
               <div onClick={()=>toggleHabit(h)} style={{cursor:'pointer'}}>
                 <div style={{fontSize:13,fontWeight:500,marginBottom:5}}>{h.name}</div>
                 <div style={{display:'flex',gap:6,flexWrap:'wrap',alignItems:'center'}}>
+                  {(()=>{ const p=pillarInfo(h); return p ? <span style={{fontSize:10,fontWeight:700,color:p.color,background:p.bg,borderRadius:99,padding:'2px 8px'}}>{p.icon} {p.label}</span> : null; })()}
                   {h.time&&<span style={{fontSize:10,color:'#888'}}>{h.time}</span>}
                   <span style={{fontSize:10,color:'#d4af6a',fontWeight:600}}>+{h.coins} 🪙</span>
                   {h.ge>0&&<span style={{fontSize:10,color:'#38a855',fontWeight:600}}>+{h.ge} ⚡</span>}
@@ -1807,7 +2048,7 @@ export default function Dashboard() {
             {NAV.filter(n => !n.adminOnly || isAdmin).map(n=>{
               const active = tab===n.key || groupOf(tab)===n.key;
               const go = ()=>{
-                if(n.key==='more'){ setTab(SCHEDULING_ENABLED ? 'planner' : 'community'); return; }
+                if(n.key==='more'){ setTab(canSchedule ? 'planner' : 'community'); return; }
                 if(n.key==='companion'){ setCompanionView('companion'); }
                 setTab(n.key);
               };
@@ -1816,6 +2057,7 @@ export default function Dashboard() {
                 style={{width:'100%',height:44,borderRadius:12,background:active?'#2d5a2d':'transparent',border:'none',cursor:'pointer',fontSize:14,display:'flex',alignItems:'center',gap:12,padding:'0 14px',color:active?'white':'#6a9a6a',transition:'all 0.2s',position:'relative',fontFamily:'DM Sans,sans-serif',fontWeight:active?600:400}}>
                 <span style={{fontSize:18,flexShrink:0}}>{n.icon}</span>
                 <span>{n.label}</span>
+                {isFree && !FREE_TABS.includes(n.key) && <span style={{marginLeft:'auto',fontSize:11,opacity:0.7}}>🔒</span>}
                 {n.key==='community'&&<div style={{position:'absolute',top:10,left:26,width:7,height:7,background:'#e07070',borderRadius:'50%',border:'2px solid #1a2e1a'}}/>}
               </button>
               );
@@ -1856,6 +2098,60 @@ export default function Dashboard() {
   );
 
   // Compact companion entry on Home — taps through to the Companion page.
+  // ── Six pillars: one source for the Home cards, the header count and the
+  // "full marks" panel on the avatar.
+  function pillarStatus(){
+    let meals=0;
+    try{
+      const tk=new Date().toISOString().split('T')[0];
+      const foods=(JSON.parse(localStorage.getItem('bloom-nourish-foods')||'{}')[tk])||[];
+      meals=new Set(foods.map(f=>f.mealId||f.meal||f.id)).size;
+    }catch{}
+    const n=(k)=>Number(manualStats[k]||0);
+    return [
+      {key:'sleep',      icon:'😴',label:'Sleep',      met:PILLAR_THRESHOLDS.sleep.hit(n('sleep')),            open:()=>{ setSleepEditEntry(todaySleep||null); setSleepLogOpen(true); }},
+      {key:'movement',   icon:'🏃',label:'Movement',   met:PILLAR_THRESHOLDS.movement.hit(n('movement')),      open:()=>setStatsLogOpen('movement')},
+      {key:'nourish',    icon:'🥗',label:'Nourish',    met:meals>0,                                             open:()=>setTab('nourish'), meals},
+      {key:'mindfulness',icon:'🧘',label:'Mindfulness',met:PILLAR_THRESHOLDS.mindfulness.hit(n('mindfulness')),open:()=>setStatsLogOpen('mindfulness')},
+      {key:'water',      icon:'💧',label:'Hydration',  met:PILLAR_THRESHOLDS.water.hit(n('water')),            open:()=>setStatsLogOpen('water')},
+      {key:'connection', icon:'🤝',label:'Connection', met:connToday.length>0,                                  open:()=>setConnectionOpen(true)},
+    ];
+  }
+
+  // "Full marks" overview on the avatar: what's counting toward health today
+  // and what's still needed for 100%. Each pillar chip opens its logger.
+  const FullMarks=({ dark=false })=>{
+    const ps=pillarStatus();
+    const covered=ps.filter(p=>p.met).length;
+    const cap=corePillarsCap(manualStats);
+    const missing=ps.filter(p=>!p.met).map(p=>p.label.toLowerCase());
+    const habitsLeft=Math.max(0,allHabits.length-doneCount);
+    return(
+      <div onClick={e=>e.stopPropagation()} style={{background:'rgba(255,255,255,0.7)',border:'1px solid rgba(181,206,181,0.9)',borderRadius:14,padding:'10px 11px',margin:'4px 0 10px',textAlign:'left'}}>
+        <div style={{display:'flex',justifyContent:'space-between',alignItems:'baseline',marginBottom:7}}>
+          <span style={{fontSize:10,fontWeight:700,textTransform:'uppercase',letterSpacing:'0.8px',color:'#5a7a5a'}}>Full marks today</span>
+          <span style={{fontSize:11,fontWeight:700,color:covered===6?'#3a6a3a':'#888'}}>{covered}/6 pillars</span>
+        </div>
+        <div style={{display:'grid',gridTemplateColumns:'repeat(6,1fr)',gap:4,marginBottom:8}}>
+          {ps.map(p=>(
+            <button key={p.key} onClick={p.open} title={`${p.label}${p.met?' — covered':' — tap to log'}`} aria-label={`${p.label}${p.met?' covered':' not yet covered'}`}
+              style={{position:'relative',height:30,borderRadius:9,border:`1.5px solid ${p.met?'#8aad8a':'#e0dbd2'}`,background:p.met?'#eef6ee':'white',cursor:'pointer',fontSize:14,padding:0,opacity:p.met?1:0.75}}>
+              {p.icon}
+              {p.met&&<span style={{position:'absolute',top:-5,right:-5,width:13,height:13,borderRadius:'50%',background:'#8aad8a',color:'white',fontSize:8,fontWeight:700,display:'flex',alignItems:'center',justifyContent:'center'}}>✓</span>}
+            </button>
+          ))}
+        </div>
+        <div style={{fontSize:10.5,color:'#555',lineHeight:1.5}}>
+          {cap>=100
+            ? <>✨ Max health today is <strong>100%</strong> — everything unlocked.</>
+            : <>Max health today <strong style={{color:'#a4532e'}}>{cap}%</strong> · still to do: {missing.join(', ')}.</>}
+          {habitsLeft>0 && <> {habitsLeft} habit{habitsLeft>1?'s':''} left (+3 each).</>}
+        </div>
+        <button onClick={()=>setHealthInfoOpen(true)} style={{marginTop:6,fontSize:10.5,fontWeight:600,color:'#5a7a5a',background:'none',border:'none',padding:0,cursor:'pointer',fontFamily:'DM Sans,sans-serif'}}>What’s helping &amp; hurting ›</button>
+      </div>
+    );
+  };
+
   const CompanionTile=()=>{
     const baseEyes=(avatarEyes==='glasses'||avatarEyes==='sunglasses')?avatarEyes:'open';
     const {mouth:mM,eyes:mE}=getMoodExpression(health,baseEyes,{isRestDay:isRestDayToday});
@@ -1902,7 +2198,7 @@ export default function Dashboard() {
         ].map(b=>(
           <div key={b.label} style={{textAlign:'left',marginBottom:7,cursor:b.label.includes('Health')?'pointer':'default'}}
             {...(b.label.includes('Health')?{role:'button',tabIndex:0,title:'See what’s helping and hurting',onClick:()=>setHealthInfoOpen(true),onKeyDown:e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();setHealthInfoOpen(true);}}}:{})}>
-            <div style={{display:'flex',justifyContent:'space-between',fontSize:10,fontWeight:500,marginBottom:3}}><span>{b.label}{b.label.includes('Health')&&<span style={{marginLeft:4,fontSize:9,color:'#5a7a5a',fontWeight:600}}>details ›</span>}</span><span>{b.val}%</span></div>
+            <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',fontSize:13,fontWeight:700,marginBottom:4}}><span>{b.label}{b.label.includes('Health')&&<span style={{display:'inline-block',marginLeft:6,fontSize:11,fontWeight:700,color:'white',background:'#3f9a3f',borderRadius:99,padding:'2px 9px',verticalAlign:'middle'}}>details</span>}</span><span>{b.val}%</span></div>
             <div style={{height:5,background:'rgba(0,0,0,0.1)',borderRadius:99,overflow:'hidden'}}><div style={{height:'100%',width:`${b.val}%`,background:b.fill,borderRadius:99,transition:'width 0.8s'}}/></div>
           </div>
         ))}
@@ -1912,6 +2208,18 @@ export default function Dashboard() {
           ))}
         </div>
         <div style={{fontSize:11,color:'#5a7a5a',fontWeight:600,background:'rgba(255,255,255,0.55)',border:'1px solid #b5ceb5',borderRadius:99,padding:'6px 12px'}}>Visit your companion →</div>
+      </div>
+    );
+  };
+
+  // Small row at the foot of each pillar card: planned time + "＋ Plan"
+  const PlanRow=({ pillarKey, label, icon })=>{
+    const t=getPlannedTimes()[pillarKey];
+    return(
+      <div style={{display:'flex',alignItems:'center',justifyContent:'space-between',gap:4,marginTop:7}}>
+        <span style={{fontSize:10,color:'#5a7a5a',fontWeight:600}}>{t?`⏰ ${fmtTime(t)}`:''}</span>
+        <button onClick={e=>{e.stopPropagation(); setPlanPillar({key:pillarKey,label,icon});}} aria-label={`Plan ${label}`}
+          style={{fontSize:10,fontWeight:600,color:'#5a7a5a',background:'#f3f8f3',border:'1px solid #cfdccf',borderRadius:99,padding:'2px 8px',cursor:'pointer',fontFamily:'DM Sans,sans-serif'}}>＋ Plan</button>
       </div>
     );
   };
@@ -1932,18 +2240,35 @@ export default function Dashboard() {
           <h1 style={{fontFamily:'Instrument Serif,serif',fontSize:28,fontWeight:400,color:'#1a1a1a',marginBottom:4}}>Good morning, {name} ✨</h1>
           <p style={{fontSize:13,color:'#888'}}>{sustainMode?'🌟 Sustain Mode':`Week ${week} of 4`} · Day {day} · {Math.max(0, allHabits.length - doneCount)} habits remaining</p>
           </div>
+
+        {/* Rest day sits at the top — it changes tonight's health dip for the whole day */}
+        <div style={{marginBottom:16,maxWidth:640}}><RestDayToggle onToast={toast} compact/></div>
+        {access?.program && access.tier==='program' && <div style={{marginBottom:16,maxWidth:640}}><ProgramBanner access={access} onUpgrade={openUpgrade}/></div>}
         
-        {SCHEDULING_ENABLED && <DailySchedulingPrompt userId={userId} habits={allHabits} routines={routineList} chronotype={chronotype} />}
+
         
         <div style={{display:'grid',gridTemplateColumns:'250px 1fr',gap:18,alignItems:'start'}} className="dash-main-grid">
-          <div style={{display:'inline-flex',alignItems:'center',gap:6,background:sustainMode?'#f8fcf8':'#f3f8f3',border:`1px solid ${sustainMode?'#8aad8a':'#b5ceb5'}`,borderRadius:99,padding:'4px 12px',fontSize:12,color:'#5a7a5a',fontWeight:500,marginTop:8}}>
-            {arch.icon} {arch.name} · {sustainMode?'Building Forever':lvMap[lvl]||'Building'}
-          </div>
-        </div>
-        <div style={{display:'grid',gridTemplateColumns:'250px 1fr',gap:18,alignItems:'start'}} className="dash-main-grid">
-          <div style={{display:'flex',flexDirection:'column',gap:16}}><CompanionTile/></div>
+          <div style={{display:'flex',flexDirection:'column',gap:16}}>{isFree ? <RestingCompanion onUpgrade={openUpgrade}/> : <CompanionTile/>}</div>
           <div style={{display:'flex',flexDirection:'column',gap:16}}>
-            <div style={{display:'grid',gridTemplateColumns:'repeat(4,1fr)',gap:12}} className="stats-row">
+            {(()=>{
+              let meals=0;
+              try{ const tk=new Date().toISOString().split('T')[0]; meals=((JSON.parse(localStorage.getItem('bloom-nourish-foods')||'{}')[tk])||[]).length; }catch{}
+              const covered=[
+                PILLAR_THRESHOLDS.sleep.hit(Number(manualStats.sleep||0)),
+                PILLAR_THRESHOLDS.movement.hit(Number(manualStats.movement||0)),
+                meals>0,
+                PILLAR_THRESHOLDS.mindfulness.hit(Number(manualStats.mindfulness||0)),
+                PILLAR_THRESHOLDS.water.hit(Number(manualStats.water||0)),
+                connToday.length>0,
+              ].filter(Boolean).length;
+              return (
+                <div style={{display:'flex',justifyContent:'space-between',alignItems:'baseline',marginBottom:-6}}>
+                  <div style={{fontSize:10,fontWeight:600,textTransform:'uppercase',letterSpacing:'1.2px',color:'#888'}}>Today&apos;s 6 pillars</div>
+                  <div style={{fontSize:12,fontWeight:600,color:covered===6?'#3a6a3a':'#888'}}>{covered}/6 covered{covered===6?' 🌟':''}</div>
+                </div>
+              );
+            })()}
+            <div style={{display:'grid',gridTemplateColumns:'repeat(3,1fr)',gap:12}} className="stats-row">
               {/* Sleep card — richer than the other pillars */}
               <div
                 onClick={()=>{ setSleepEditEntry(todaySleep||null); setSleepLogOpen(true); }}
@@ -1985,36 +2310,69 @@ export default function Dashboard() {
                     <div style={{fontSize:10,color:'#aaa',marginTop:3}}>tap to log</div>
                   </>
                 )}
+                <PlanRow pillarKey="sleep" label="Sleep" icon="😴"/>
               </div>
 
-              {/* Other 3 pillars unchanged */}
-              {[
-                {icon:'🧘',v:manualStats.mindfulness?`${manualStats.mindfulness}min`:'—',l:'Mindfulness',key:'mindfulness'},
-                {icon:'🏃',v:manualStats.movement?`${manualStats.movement} min`:'—',l:'Movement',key:'movement'},
-                {icon:'💧',v:manualStats.water?`${manualStats.water}L`:'—',l:'Hydration',key:'water'},
-              ].map(x=>(
-                <div key={x.l} onClick={()=>setStatsLogOpen(true)} style={{background:'white',border:'1.5px solid #e8e4de',borderRadius:16,padding:16,cursor:'pointer',transition:'all 0.2s'}}
-                  onMouseOver={e=>e.currentTarget.style.borderColor='#8aad8a'}
-                  onMouseOut={e=>e.currentTarget.style.borderColor='#e8e4de'}>
-                  <div style={{fontSize:18,marginBottom:6}}>{x.icon}</div>
-                  <div style={{fontFamily:'Syne,sans-serif',fontSize:19,fontWeight:700,color:x.v==='—'?'#ccc':'#1a1a1a'}}>{x.v}</div>
-                  <div style={{fontSize:11,color:'#888',marginTop:1}}>{x.l}</div>
-                  <div style={{fontSize:10,color:'#aaa',marginTop:3}}>{x.v==='—'?'tap to log':'logged'}</div>
-                </div>
-              ))}
+              {/* The other five pillars — each opens its own logger */}
+              {(()=>{
+                // Nourish: meals logged today (Nourish tab owns the logging)
+                let meals=0;
+                try{
+                  const tk=new Date().toISOString().split('T')[0];
+                  const foods=(JSON.parse(localStorage.getItem('bloom-nourish-foods')||'{}')[tk])||[];
+                  meals=new Set(foods.map(f=>f.mealId||f.meal||f.id)).size;
+                }catch{}
+                const withOthers=connToday.filter(c=>c.kind==='others').length;
+                const withSelf=connToday.length-withOthers;
+                const cards=[
+                  {key:'movement',icon:'🏃',v:manualStats.movement?`${manualStats.movement} min`:'—',l:'Movement',met:PILLAR_THRESHOLDS.movement.hit(Number(manualStats.movement||0)),open:()=>setStatsLogOpen('movement')},
+                  {key:'nourish',icon:'🥗',v:meals?`${meals} meal${meals>1?'s':''}`:'—',l:'Nourish',met:meals>0,open:()=>setTab('nourish'),sub:meals?'logged · open Nourish':'tap to log a meal'},
+                  {key:'mindfulness',icon:'🧘',v:manualStats.mindfulness?`${manualStats.mindfulness} min`:'—',l:'Mindfulness',met:PILLAR_THRESHOLDS.mindfulness.hit(Number(manualStats.mindfulness||0)),open:()=>setStatsLogOpen('mindfulness')},
+                  {key:'water',icon:'💧',v:manualStats.water?`${manualStats.water}L`:'—',l:'Hydration',met:PILLAR_THRESHOLDS.water.hit(Number(manualStats.water||0)),open:()=>setStatsLogOpen('water')},
+                  {key:'connection',icon:'🤝',v:connToday.length?`${connToday.length} moment${connToday.length>1?'s':''}`:'—',l:'Connection',met:connToday.length>0,open:()=>setConnectionOpen(true),
+                    sub:connToday.length?[withOthers&&`${withOthers} with others`,withSelf&&`${withSelf} with self`].filter(Boolean).join(' · '):'tap to log'},
+                ];
+                return cards.map(x=>(
+                  <div key={x.l} onClick={x.open} style={{background:x.met?'#f8fcf8':'white',border:`1.5px solid ${x.met?'#8aad8a':'#e8e4de'}`,borderRadius:16,padding:16,cursor:'pointer',transition:'all 0.2s',position:'relative'}}
+                    onMouseOver={e=>e.currentTarget.style.borderColor='#8aad8a'}
+                    onMouseOut={e=>e.currentTarget.style.borderColor=x.met?'#8aad8a':'#e8e4de'}>
+                    {x.met&&<div style={{position:'absolute',top:10,right:10,width:18,height:18,borderRadius:'50%',background:'#8aad8a',color:'white',fontSize:10,fontWeight:700,display:'flex',alignItems:'center',justifyContent:'center'}}>✓</div>}
+                    <div style={{fontSize:18,marginBottom:6}}>{x.icon}</div>
+                    <div style={{fontFamily:'Syne,sans-serif',fontSize:19,fontWeight:700,color:x.v==='—'?'#ccc':'#1a1a1a'}}>{x.v}</div>
+                    <div style={{fontSize:11,color:'#888',marginTop:1}}>{x.l}</div>
+                    <div style={{fontSize:10,color:'#aaa',marginTop:3}}>{x.sub || (x.v==='—'?'tap to log':x.met?'covered today':'logged · keep going')}</div>
+                    <PlanRow pillarKey={x.key} label={x.l} icon={x.icon}/>
+                  </div>
+                ));
+              })()}
             </div>
 
+            {/* Free tier: pillars only. Everything below is paused (progress kept). */}
+            {isFree && <FreeBanner access={access} onUpgrade={openUpgrade}/>}
+            {!isFree && <>
+            {/* Pillars first, then "find time" for what's left (scheduling — admin beta) */}
+            {canSchedule && <DailySchedulingPrompt userId={userId} habits={allHabits} routines={routineList} chronotype={chronotype} />}
+
             {/* Weekly reflection button + admin test override */}
-            <div style={{display:'flex',gap:8,alignItems:'center'}}>
+            <div style={{display:'flex',gap:8,alignItems:'center',flexWrap:'wrap'}}>
               <button
-                onClick={()=>{ setReflScheduleSetup(false); setWeeklyReflOpen(true); }}
+                onClick={()=>setProgressOpen(true)}
+                style={{display:'flex',alignItems:'center',gap:8,padding:'10px 16px',background:'white',border:'1.5px solid #b5ceb5',borderRadius:99,cursor:'pointer',fontSize:13,fontWeight:600,color:'#3a6a3a',fontFamily:'DM Sans,sans-serif'}}
+              >
+                📊 My progress
+              </button>
+              <button
+                onClick={openReflection}
                 style={{display:'flex',alignItems:'center',gap:8,padding:'10px 16px',background:'linear-gradient(135deg,#f3f8f3,#f7f3ed)',border:'1.5px solid #b5ceb5',borderRadius:99,cursor:'pointer',fontSize:13,fontWeight:600,color:'#3a6a3a',fontFamily:'DM Sans,sans-serif'}}
               >
                 ✨ This week&apos;s reflection
               </button>
+              <span style={{fontSize:11,color:'#999'}}>
+                {reflSchedule ? <>Prompts every {describeSchedule(reflSchedule)} · <button onClick={()=>{ setReflWeek(null); setReflAuto(false); setReflScheduleSetup(true); setWeeklyReflOpen(true); }} style={{fontSize:11,color:'#5a7a5a',background:'none',border:'none',padding:0,cursor:'pointer',textDecoration:'underline',fontFamily:'DM Sans,sans-serif'}}>change</button></> : 'No reflection day set yet — tap to choose one'}
+              </span>
               {isAdmin && (
                 <button
-                  onClick={()=>{ setReflScheduleSetup(false); setWeeklyReflOpen(true); }}
+                  onClick={()=>{ setReflWeek(getWeekStartStr()); setReflAuto(false); setReflScheduleSetup(false); setWeeklyReflOpen(true); }}
                   style={{padding:'8px 12px',background:'#f0f0e8',border:'1px solid #ddd',borderRadius:99,cursor:'pointer',fontSize:11,color:'#888',fontFamily:'DM Sans,sans-serif'}}
                 >
                   🧪 Test
@@ -2035,15 +2393,15 @@ export default function Dashboard() {
                 </div>
               </div>
             )}
-            <HabitsGrid/>
-            <div style={{marginTop:4}}><TabBadHabits onAdd={()=>setBadHabitOpen(true)} onToast={toast}/></div>
-            <div style={{background:'#1a1a16',border:'1.5px solid rgba(255,255,255,0.06)',borderRadius:20,padding:20,color:'white'}}>
-                <div style={{fontSize:10,fontWeight:600,textTransform:'uppercase',letterSpacing:'1.2px',color:'#444438',marginBottom:14}}>Quick Start</div>
+            <HabitsGrid scroll/>
+            <div style={{marginTop:4}}><TabBadHabits onAdd={()=>setBadHabitOpen(true)} onToast={toast} hideRestDay scroll compact/></div>
+            <div style={{background:'#2d5a2d',border:'1.5px solid #3a6a3a',borderRadius:20,padding:20,color:'white'}}>
+                <div style={{fontSize:10,fontWeight:600,textTransform:'uppercase',letterSpacing:'1.2px',color:'#bcd8bc',marginBottom:14}}>Quick start a routine</div>
                 <div style={{display:'flex',flexDirection:'column',gap:8}}>
                   {Object.entries(ROUTINES).map(([k,r])=>(
-                    <button key={k} onClick={()=>startRoutine(k)} style={{display:'flex',alignItems:'center',gap:10,padding:'10px 13px',background:'rgba(255,255,255,0.04)',border:'1px solid rgba(255,255,255,0.08)',borderRadius:10,cursor:'pointer',color:'white',fontFamily:'DM Sans,sans-serif',fontSize:13,textAlign:'left',transition:'all 0.2s'}}>
+                    <button key={k} onClick={()=>startRoutine(k)} style={{display:'flex',alignItems:'center',gap:10,padding:'10px 13px',background:'rgba(255,255,255,0.1)',border:'1px solid rgba(255,255,255,0.16)',borderRadius:10,cursor:'pointer',color:'white',fontFamily:'DM Sans,sans-serif',fontSize:13,textAlign:'left',transition:'all 0.2s'}}>
                       <span style={{fontSize:18}}>{r.icon}</span>
-                      <div><div style={{fontWeight:500}}>{r.label}</div><div style={{fontSize:10,color:'#555'}}>{r.steps.reduce((a,s)=>a+s.duration,0)} min · {r.steps.length} steps</div></div>
+                      <div><div style={{fontWeight:500}}>{r.label}</div><div style={{fontSize:10,color:'#bcd8bc'}}>{r.steps.reduce((a,s)=>a+s.duration,0)} min · {r.steps.length} steps</div></div>
                     </button>
                   ))}
                 </div>
@@ -2083,6 +2441,7 @@ export default function Dashboard() {
                 </div>
               )}
             </div>
+            </>}
             {userId === ADMIN_USER_ID && <DashboardPostCard/>}
           </div>
         </div>
@@ -2103,7 +2462,7 @@ export default function Dashboard() {
         <div style={{aspectRatio:'16/9',background:'#1a1a16',borderRadius:14,marginBottom:18,display:'flex',alignItems:'center',justifyContent:'center',overflow:'hidden'}}>
           {ABOUT_VIDEO_URL ? (
             ABOUT_VIDEO_URL.includes('youtube.com/embed')
-              ? <iframe src={ABOUT_VIDEO_URL} title="How Bloom works" style={{width:'100%',height:'100%',border:'none'}} allowFullScreen/>
+              ? <iframe src={ABOUT_VIDEO_URL} title="How WELL works" style={{width:'100%',height:'100%',border:'none'}} allowFullScreen/>
               : <video src={ABOUT_VIDEO_URL} controls style={{width:'100%',height:'100%'}}/>
           ) : (
             <div style={{textAlign:'center',color:'#666'}}>
@@ -2112,9 +2471,9 @@ export default function Dashboard() {
             </div>
           )}
         </div>
-        <h2 style={{fontFamily:'Instrument Serif,serif',fontSize:24,marginBottom:10,color:'#1a1a1a'}}>How Bloom works</h2>
+        <h2 style={{fontFamily:'Instrument Serif,serif',fontSize:24,marginBottom:10,color:'#1a1a1a'}}>How WELL works</h2>
         <p style={{fontSize:14,color:'#555',lineHeight:1.7,marginBottom:18}}>
-          Bloom is built around one idea: habits are earned, not assigned.
+          WELL is built around one idea: habits are earned, not assigned.
         </p>
         <div style={{display:'flex',flexDirection:'column',gap:16}}>
           {[
@@ -2140,11 +2499,19 @@ export default function Dashboard() {
       <div style={{background:'white',border:'1.5px solid #e8e4de',borderRadius:20,padding:'20px 24px',marginBottom:20}}>
         <h2 style={{fontFamily:'Instrument Serif,serif',fontSize:20,marginBottom:14,color:'#1a1a1a'}}>🔒 Your Data & Privacy</h2>
         <p style={{fontSize:13,color:'#555',lineHeight:1.7,marginBottom:14}}>
-          Your wellness data is yours. Bloom is built to respect your privacy — we don't sell data, track you, or share your health information with anyone.
+          Your wellness data is yours. WELL is built to respect your privacy — we don't sell data, track you, or share your health information with anyone.
         </p>
         <p style={{fontSize:13,color:'#555',lineHeight:1.7,marginBottom:16}}>
-          <strong>GDPR Rights:</strong> You can access, edit, export, or delete your data anytime. Go to Settings → Delete My Data, or read the full <a href="/privacy" target="_blank" style={{color:'#8aad8a',fontWeight:600,textDecoration:'none'}}>Privacy Policy</a>.
+          <strong>Your rights:</strong> you can see and edit your data in the app, ask for a full copy, or delete everything with Delete My Data below. Read the full <a href="/privacy" target="_blank" style={{color:'#8aad8a',fontWeight:600,textDecoration:'none'}}>Privacy Policy</a>.
         </p>
+        <button onClick={async()=>{
+            if(!window.confirm('Remove your answers about life circumstances (the optional consent part of the quiz)? Your plan stays, it just stops using them.')) return;
+            const ok = await deletePlanAnswers(userId);
+            toast(ok ? '🔒 Those answers are removed' : 'Could not remove them, try again');
+          }}
+          style={{width:'100%',padding:'10px 14px',marginBottom:14,borderRadius:12,border:'1.5px solid #e8e4de',background:'white',color:'#555',fontSize:13,fontWeight:600,cursor:'pointer',fontFamily:'DM Sans,sans-serif',textAlign:'left'}}>
+          Withdraw consent: remove my life-circumstance answers
+        </button>
         <div style={{background:'#f7f3ed',borderRadius:12,padding:12,fontSize:12,color:'#666',lineHeight:1.6}}>
           Built by Jess (MSc Biomedical Sciences & Public Health). Every habit is backed by peer-reviewed research.
         </div>
@@ -2154,6 +2521,7 @@ export default function Dashboard() {
 
   const TabHabits=()=>(
     <div style={{padding:'22px 26px',maxWidth:900}}>
+      <button onClick={()=>setProgressOpen(true)} style={{marginBottom:14,padding:'9px 16px',background:'white',border:'1.5px solid #b5ceb5',borderRadius:99,cursor:'pointer',fontSize:13,fontWeight:600,color:'#3a6a3a',fontFamily:'DM Sans,sans-serif'}}>📊 My progress — pillars &amp; week by week</button>
       <HabitsGrid/>
       <div style={{marginTop:18}}><ProgressStats/></div>
       <div style={{marginTop:24}}><TabBadHabits onAdd={()=>setBadHabitOpen(true)} onToast={toast}/></div>
@@ -2283,7 +2651,7 @@ export default function Dashboard() {
   };
 
   // ── Planner: month grid + the selected day ──
-  // Today / future → time-blocked day plan (calendar + Bloom blocks + "Add to day").
+  // Today / future → time-blocked day plan (calendar + WELL blocks + "Add to day").
   // Past → what you completed, with backlog editing.
   const TabPlanner=()=>{
     const today=new Date();
@@ -2428,7 +2796,7 @@ export default function Dashboard() {
           <div><div style={{fontFamily:'Syne,sans-serif',fontSize:34,fontWeight:700,color:'#4ecb71'}}>{ge} GE</div><div style={{fontSize:13,color:'#3a5a3a'}}>Total Green Energy</div></div>
         </div>
         <div style={{display:'grid',gridTemplateColumns:'repeat(3,1fr)',gap:12}}>
-          {[{l:'Plant-based meals',v:12},{l:'Days walked',v:8},{l:'GE donated',v:200}].map(s=>(
+          {[{l:'GE you’ve pledged',v:planetStats?.mine??'…'},{l:'Cohort pledged this month',v:planetStats?.cohortMonth??'…'},{l:'Causes',v:PLANET_CAUSES.length}].map(s=>(
             <div key={s.l} style={{background:'rgba(255,255,255,0.05)',borderRadius:12,padding:'13px 10px',textAlign:'center'}}>
               <div style={{fontFamily:'Syne,sans-serif',fontSize:22,fontWeight:700,color:'#4ecb71'}}>{s.v}</div>
               <div style={{fontSize:11,color:'#3a5a3a',marginTop:4}}>{s.l}</div>
@@ -2437,13 +2805,14 @@ export default function Dashboard() {
         </div>
       </div>
       <div style={{background:'white',border:'1.5px solid #e8e4de',borderRadius:20,padding:20,marginBottom:14}}>
-        <div style={{fontSize:10,fontWeight:600,textTransform:'uppercase',letterSpacing:'1.2px',color:'#888',marginBottom:14}}>Donate to Planet</div>
+        <div style={{fontSize:10,fontWeight:600,textTransform:'uppercase',letterSpacing:'1.2px',color:'#888',marginBottom:8}}>Pledge your Green Energy</div>
+        <p style={{fontSize:12.5,color:'#666',lineHeight:1.6,margin:'0 0 14px'}}>{PLEDGE_NOTE}</p>
         <div style={{display:'flex',flexDirection:'column',gap:10}}>
-          {['Ocean Conservancy','Rainforest Alliance','World Wildlife Fund','Amazon Watch'].map(o=>(
-            <div key={o} onClick={()=>donateGE(o,100)} style={{display:'flex',justifyContent:'space-between',alignItems:'center',padding:'13px 16px',border:'1.5px solid #e8e4de',borderRadius:14,cursor:'pointer',transition:'all 0.2s'}}
+          {PLANET_CAUSES.map(c=>(
+            <div key={c.name} onClick={()=>donateGE(c.name,100)} style={{display:'flex',justifyContent:'space-between',alignItems:'center',padding:'13px 16px',border:'1.5px solid #e8e4de',borderRadius:14,cursor:'pointer',transition:'all 0.2s'}}
               onMouseOver={e=>e.currentTarget.style.borderColor='#4ecb71'} onMouseOut={e=>e.currentTarget.style.borderColor='#e8e4de'}>
-              <div><div style={{fontSize:14,fontWeight:500}}>{o}</div><div style={{fontSize:11,color:'#888',marginTop:2}}>500 GE</div></div>
-              <span style={{fontSize:22}}>🌍</span>
+              <div><div style={{fontSize:14,fontWeight:500}}>{c.emoji} {c.name}</div><div style={{fontSize:11,color:'#888',marginTop:2}}>Tap to pledge 100 GE{planetStats?.byCause?.[c.name] ? ` · cohort: ${planetStats.byCause[c.name]} GE this month` : ''}</div></div>
+              <span style={{fontSize:12,fontWeight:600,color:'#38a855'}}>Pledge</span>
             </div>
           ))}
         </div>
@@ -2454,34 +2823,37 @@ export default function Dashboard() {
     </div>
   );
 
-  const TabCommunity=()=>(
+  // Community → Cohort Pulse: anonymous six-pillar counts + weekly challenge,
+  // then J Bea's posts (members reply). Replaces the empty leaderboard.
+  const TabCommunity=()=>{
+    const ps=pillarStatus();
+    const mine=ps.filter(p=>p.met).map(p=>p.key);
+    return(
     <div style={{padding:'22px 26px',maxWidth:900}}>
       <div style={{display:'grid',gridTemplateColumns:'1fr 270px',gap:18,alignItems:'start'}} className="community-grid">
-        <CommunityFeed/>
+        <div style={{display:'flex',flexDirection:'column',gap:16}}>
+          <CohortPulse userId={userId} myPillars={mine} isAdmin={isAdmin} onOpenAdmin={()=>setTab('admin')}/>
+          <CommunityFeed/>
+        </div>
         <div style={{display:'flex',flexDirection:'column',gap:14}}>
           <div style={{background:'white',border:'1.5px solid #e8e4de',borderRadius:20,padding:18}}>
-            <div style={{fontSize:10,fontWeight:600,textTransform:'uppercase',letterSpacing:'1.2px',color:'#888',marginBottom:14}}>Your Stats</div>
-            <div style={{display:'flex',alignItems:'center',gap:10,padding:'10px 12px',borderRadius:12,background:'#f3f8f3',border:'1px solid #b5ceb5',marginBottom:8}}>
-              <span style={{fontSize:20}}>{avEmoji||'🧑‍🌿'}</span>
+            <div style={{fontSize:10,fontWeight:600,textTransform:'uppercase',letterSpacing:'1.2px',color:'#888',marginBottom:14}}>You today</div>
+            <div style={{display:'flex',alignItems:'center',gap:10,padding:'10px 12px',borderRadius:12,background:'#f3f8f3',border:'1px solid #b5ceb5',marginBottom:12}}>
+              <AvatarCircle size={34} emoji={avEmoji||'🧑‍🌿'} url={buildAvatarUrl({ name, avatarSkin, avatarHair, avatarHairColor, avatarEyes, avatarBg, avatarAccessory, health, isRestDayToday })}/>
               <div style={{flex:1}}><div style={{fontSize:12,fontWeight:600}}>{name}</div><div style={{fontSize:10,color:'#888'}}>Lv.{level} · {arch.icon} {arch.name}</div></div>
-              <div style={{display:'flex',gap:8}}>
-                <div style={{textAlign:'center'}}><div style={{fontFamily:'Syne,sans-serif',fontSize:12,fontWeight:700}}>{coins.toLocaleString()}</div><div style={{fontSize:9,color:'#888'}}>🪙</div></div>
-                <div style={{textAlign:'center'}}><div style={{fontFamily:'Syne,sans-serif',fontSize:12,fontWeight:700}}>{ge}</div><div style={{fontSize:9,color:'#888'}}>⚡</div></div>
-              </div>
             </div>
-          </div>
-          <div style={{background:'white',border:'1.5px solid #e8e4de',borderRadius:20,padding:18}}>
-            <div style={{fontSize:10,fontWeight:600,textTransform:'uppercase',letterSpacing:'1.2px',color:'#888',marginBottom:14}}>Community Leaderboard</div>
-            <div style={{textAlign:'center',padding:'20px 0'}}>
-              <div style={{fontSize:28,marginBottom:10}}>🌱</div>
-              <div style={{fontSize:13,fontWeight:500,color:'#2a2a2a',marginBottom:6}}>Leaderboard unlocks with members</div>
-              <div style={{fontSize:12,color:'#aaa',lineHeight:1.5}}>As the cohort grows, GE rankings will appear here.</div>
+            <div style={{display:'grid',gridTemplateColumns:'repeat(6,1fr)',gap:4,marginBottom:6}}>
+              {ps.map(p=>(
+                <button key={p.key} onClick={p.open} title={p.label} style={{height:30,borderRadius:9,border:`1.5px solid ${p.met?'#8aad8a':'#e0dbd2'}`,background:p.met?'#eef6ee':'white',cursor:'pointer',fontSize:14,padding:0,opacity:p.met?1:0.7}}>{p.icon}</button>
+              ))}
             </div>
+            <div style={{fontSize:12,color:'#555'}}>{mine.length}/6 pillars covered</div>
           </div>
         </div>
       </div>
     </div>
-  );
+    );
+  };
 
   const TabSettings=()=>{
     const [settingsSubTab, setSettingsSubTab] = useState('profile');
@@ -2529,6 +2901,7 @@ export default function Dashboard() {
 
     return(
       <div style={{padding:'22px 26px',maxWidth:680}}>
+        <PlanSettings access={access} isAdmin={isAdmin} onChanged={loadAccess} onUpgrade={openUpgrade}/>
         {/* Settings sub-tabs */}
         <div style={{display:'flex',gap:6,marginBottom:20,flexWrap:'wrap'}}>
           {settingsTabs.map(t=>(
@@ -2626,6 +2999,17 @@ export default function Dashboard() {
 
         {isAdmin && <NotionSyncCard toast={toast} />}
 
+        <div style={{background:'white',border:'1.5px solid #e8e4de',borderRadius:20,padding:20,marginBottom:16}}>
+          <div style={{fontSize:10,fontWeight:600,textTransform:'uppercase',letterSpacing:'1.2px',color:'#888',marginBottom:8}}>🌱 Start fresh</div>
+          <p style={{fontSize:13,color:'#555',lineHeight:1.6,marginBottom:12}}>
+            New season, new you? Reset your habits and goals and begin again. Everything you&apos;ve logged stays.
+          </p>
+          <button onClick={()=>setFreshOpen(true)}
+            style={{width:'100%',padding:'10px 16px',background:'#f3f8f3',border:'1.5px solid #b5ceb5',borderRadius:10,fontSize:13,fontWeight:600,color:'#3a6a3a',cursor:'pointer',fontFamily:'DM Sans,sans-serif'}}>
+            Start fresh…
+          </button>
+        </div>
+
         <div style={{background:'#fff5f5',border:'1.5px solid #e8c8c8',borderRadius:20,padding:20,marginBottom:16}}>
           <div style={{fontSize:10,fontWeight:600,textTransform:'uppercase',letterSpacing:'1.2px',color:'#c85a5a',marginBottom:8}}>🔒 Privacy & Data</div>
           <p style={{fontSize:13,color:'#555',lineHeight:1.6,marginBottom:12}}>
@@ -2636,18 +3020,20 @@ export default function Dashboard() {
             if(!userId) { toast('Error: User ID not found'); return; }
             if(window.confirm('⚠️ Delete all your data?\n\nThis includes:\n• All habit logs\n• Nutrition data\n• Profile & avatar\n• Community posts\n\nThis action CANNOT be undone.')) {
               if(window.confirm('Last chance! Click OK to permanently delete everything.')) {
-                fetch('/api/gdpr/delete-user', {
+                authFetch('/api/gdpr/delete-user', {
                   method:'POST',
                   headers:{'Content-Type':'application/json'},
                   body:JSON.stringify({userId})
-                }).then(r=>r.json()).then(data=>{
+                }).then(r=>r.json()).then(async data=>{
                   if(data.success) {
                     toast('✅ Your data has been deleted.');
+                    await signOutEverywhere();
                     setTimeout(()=>{
                       localStorage.removeItem('bloom-storage'); 
                       localStorage.removeItem('bloom-daily-stats'); 
                       localStorage.removeItem('bloom-routine-log'); 
                       localStorage.removeItem('bloom-routine-freqs'); 
+                      ['bloom-connection-log','bloom-reflections','bloom-daily-stats-log','bloom-nourish','bloom-nourish-foods','bloom-saved-meals','bloom-reflection-schedule','bloom-last-reflection-week','bloom-access-cache','bloom-preview-tier','bloom-blank-slate','bloom-removed-habits','well-quiz'].forEach(k=>{ try{ localStorage.removeItem(k); }catch{} });
                       window.location.href='/';
                     },1000);
                   } else {
@@ -2664,7 +3050,7 @@ export default function Dashboard() {
           </button>
         </div>
 
-        <button onClick={()=>{ if(window.confirm('Are you sure you want to sign out?')){ localStorage.removeItem('bloom-storage'); localStorage.removeItem('bloom-daily-stats'); localStorage.removeItem('bloom-routine-log'); localStorage.removeItem('bloom-routine-freqs'); window.location.reload(); } }}
+        <button onClick={async ()=>{ if(window.confirm('Are you sure you want to sign out?')){ await signOutEverywhere(); localStorage.removeItem('bloom-storage'); localStorage.removeItem('bloom-daily-stats'); localStorage.removeItem('bloom-routine-log'); localStorage.removeItem('bloom-routine-freqs'); window.location.reload(); } }}
           style={{width:'100%',marginTop:0,padding:'13px',background:'transparent',border:'1.5px solid #e8e4de',borderRadius:12,fontSize:13,fontWeight:600,color:'#888',cursor:'pointer',fontFamily:'DM Sans,sans-serif',transition:'all 0.2s'}}
           onMouseOver={e=>{e.currentTarget.style.borderColor='#e07070';e.currentTarget.style.color='#e07070';}}
           onMouseOut={e=>{e.currentTarget.style.borderColor='#e8e4de';e.currentTarget.style.color='#888';}}>
@@ -2764,15 +3150,16 @@ export default function Dashboard() {
     <div onClick={()=>setDonateOpen(false)} style={{position:'fixed',inset:0,background:'rgba(0,0,0,0.5)',display:'flex',alignItems:'center',justifyContent:'center',zIndex:200}}>
       <div onClick={e=>e.stopPropagation()} style={{background:'white',borderRadius:24,padding:26,width:460,maxWidth:'95vw'}}>
         <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:16}}>
-          <h2 style={{fontFamily:'Instrument Serif,serif',fontSize:22}}>Donate GE 🌍</h2>
+          <h2 style={{fontFamily:'Instrument Serif,serif',fontSize:22}}>Pledge GE 🌍</h2>
           <button onClick={()=>setDonateOpen(false)} style={{width:30,height:30,borderRadius:'50%',border:'1.5px solid #e8e4de',background:'transparent',cursor:'pointer',fontSize:15}}>✕</button>
         </div>
-        <div style={{background:'#f0fdf4',borderRadius:12,padding:'10px 14px',marginBottom:16,border:'1px solid #4ecb71',fontSize:14}}>⚡ <strong>{ge}</strong> GE available</div>
+        <div style={{background:'#f0fdf4',borderRadius:12,padding:'10px 14px',marginBottom:10,border:'1px solid #4ecb71',fontSize:14}}>⚡ <strong>{ge}</strong> GE available</div>
+        <p style={{fontSize:12,color:'#666',lineHeight:1.6,margin:'0 0 14px'}}>{PLEDGE_NOTE}</p>
         <div style={{display:'flex',flexDirection:'column',gap:10}}>
-          {['Ocean Conservancy','Rainforest Alliance','World Wildlife Fund','Amazon Watch'].map(o=>(
+          {PLANET_CAUSES.map(c=>c.name).map(o=>(
             <div key={o} onClick={()=>donateGE(o,100)} style={{border:'1.5px solid #e8e4de',borderRadius:13,padding:'13px 16px',cursor:'pointer',display:'flex',justifyContent:'space-between',alignItems:'center',transition:'all 0.2s'}}
               onMouseOver={e=>e.currentTarget.style.borderColor='#4ecb71'} onMouseOut={e=>e.currentTarget.style.borderColor='#e8e4de'}>
-              <div><div style={{fontSize:14,fontWeight:500}}>{o}</div><div style={{fontSize:11,color:'#888',marginTop:2}}>100 GE</div></div>
+              <div><div style={{fontSize:14,fontWeight:500}}>{PLANET_CAUSES.find(c=>c.name===o)?.emoji} {o}</div><div style={{fontSize:11,color:'#888',marginTop:2}}>Pledge 100 GE</div></div>
               <span style={{fontSize:22}}>🌍</span>
             </div>
           ))}
@@ -2782,20 +3169,22 @@ export default function Dashboard() {
   );
 
   const titles={
-    dashboard:{t:`Good morning, ${name} ✨`,s:`Week ${week} · Day ${day} · ${arch.icon} ${arch.name}`},
+    dashboard:{t:`Good morning, ${name} ✨`,s:`Week ${week} · Day ${day}`},
+    goals:{t:'Goals 🎯',s:'Your goals under each pillar'},
     habits:{t:'Habits ✅',s:`${done.length}/${habits.length} complete today`},
 
     routines:{t:routine?`${ROUTINES[routine]?.label} ${ROUTINES[routine]?.icon}`:'Routines ⏱',s:routine?`Step ${rStep+1} of ${ROUTINES[routine]?.steps.length}`:'Guided step-by-step sessions'},
     planner:{t:'Planner 📅',s:'Plan your days around your calendar'},
     planet:{t:'Planet 🌍',s:`${ge} GE generated`},
-    community:{t:'Community 👥',s:'Your wellness cohort'},
-    settings:{t:'Profile & Settings ⚙️',s:`${arch.icon} ${arch.name} · ${lvMap[lvl]||'Building'}`},
+    community:{t:'Cohort Pulse 🌱',s:'How the cohort is doing on the six pillars today'},
+    settings:{t:'Profile & Settings ⚙️',s:`${lvMap[lvl]||'Building'}`},
     badhabits:{t:'Quit Habits 🚫',s:"Track what you're reducing · slips cost health · awareness is the first step"},
     science:{t:'Habit Science 🔬',s:'The research behind every habit in your program'},
     nourish:{t:'Nourish 🥗',s:'Track what you ate today — real-life amounts, zero guilt'},
     companion:{t:'Your Companion 🌸',s:'Tend to your companion · feed · decorate'},
     courses:{t:'Courses & Coaching 📚',s:'Living Well · 1:1 sessions · what\'s coming'},
     roadmap:{t:'Roadmap 🗺️',s:"Vote for features · suggest ideas · see what's coming"},
+    admin:{t:'Admin 🛠️',s:'Challenges, courses, habit science and blurbs'},
   };
   const cur=titles[tab]||titles.dashboard;
 
@@ -2803,13 +3192,15 @@ export default function Dashboard() {
   const SubNav=()=>{
     const g=groupOf(tab);
     if(!g) return null;
-    let items=GROUPS[g];
+    let items=GROUPS[g].filter(it=>(!it.feature || canUse(it.feature, userId)) && (!it.adminOnly || isAdmin));
     return(
       <div style={{display:'flex',gap:6,overflowX:'auto',padding:'12px 26px 0'}}>
         {items.map(it=>(
           <button key={it.key} onClick={()=>setTab(it.key)}
             style={{flexShrink:0,display:'flex',alignItems:'center',gap:6,padding:'8px 14px',borderRadius:99,border:`1.5px solid ${tab===it.key?'#8aad8a':'#e8e4de'}`,background:tab===it.key?'#f0f7f0':'white',color:tab===it.key?'#3a6a3a':'#888',cursor:'pointer',fontFamily:'DM Sans,sans-serif',fontSize:13,fontWeight:600,transition:'all 0.2s'}}>
             <span>{it.icon}</span>{it.label}
+            {isFree && !FREE_TABS.includes(it.key) && <span style={{fontSize:10,opacity:0.6}}>🔒</span>}
+            {it.feature && isBetaFor(it.feature, userId) && <span title="Only you (admin) can see this" style={{fontSize:9,fontWeight:700,color:'#9a6810',background:'#fdf3dc',borderRadius:99,padding:'1px 6px',marginLeft:2}}>BETA</span>}
           </button>
         ))}
       </div>
@@ -2823,22 +3214,30 @@ export default function Dashboard() {
         <TopBar title={cur.t} sub={cur.s}/>
         <SubNav/>
         <div style={{overflowX:'hidden'}}>
+          {isLocked(access, tab) ? <LockedTab tab={tab} onUpgrade={openUpgrade} onHome={()=>setTab('dashboard')}/> : <>
           {tab==='dashboard'  && <TabDashboard/>}
           {tab==='habits'     && <TabHabits/>}
+          {tab==='goals'      && <TabPillarGoals userId={userId} manualStats={manualStats} toast={toast} onReward={rewardCoins}/>}
           {tab==='companion'  && <TabCompanion key={companionView} userId={userId} toast={toast} initialView={companionView} onCustomise={()=>setTab('settings')} onNavigate={(t)=>setTab(t)} onHealthDetails={()=>setHealthInfoOpen(true)}/>}
 
           {tab==='science'    && <TabHabitReview habits={habits} customHabits={customHabits}/>}
           {tab==='nourish'    && <TabNourish userId={userId} coins={coins} setStats={setStats} toast={toast}/>}
-          {tab==='routines'   && <TabRoutinesEnhanced routineLog={routineLog} setRoutineLog={setRoutineLog} routineFreqs={routineFreqs} setRoutineFreqs={setRoutineFreqs} coins={coins} userId={userId} toast={toast} allHabits={allHabits}/>}
-          {tab==='planner' && SCHEDULING_ENABLED && <TabPlanner/>}
+          {tab==='routines'   && <TabRoutinesEnhanced routineLog={routineLog} setRoutineLog={setRoutineLog} routineFreqs={routineFreqs} setRoutineFreqs={setRoutineFreqs} coins={coins} userId={userId} toast={toast} allHabits={allHabits} autoStart={autoRoutine} onAutoStartHandled={()=>setAutoRoutine(null)}
+            onPillarProgress={(p,amt,step)=>{ bumpPillar(p,amt,step); toast(`${{movement:'🏃',mindfulness:'🧘',water:'💧',connection:'🤝'}[p]||'✓'} ${step?.name||'Step'} counted toward ${p==='water'?'hydration':p}`); }}/>}
+          {tab==='planner' && canSchedule && <TabPlanner/>}
           {tab==='planet'     && <TabPlanet/>}
           {tab==='community'  && <TabCommunity/>}
           {tab==='settings'   && <TabSettings/>}
-          {tab==='courses'    && <TabCourses userId={userId} toast={toast}/>}
+          {tab==='courses' && canUse('programs', userId) && <TabCourses userId={userId} toast={toast}/>}
           {tab==='roadmap'    && <TabRoadmap onFeedback={()=>setFeedbackOpen(true)}/>}
+          {tab==='admin' && isAdmin && <AdminPanel toast={toast}/>}
+          </>}
 
         </div>
       </div>
+      <FreshStartModal open={freshOpen} onClose={()=>setFreshOpen(false)} onConfirm={doFreshStart} onRetake={()=>{ setFreshOpen(false); setRetakeOpen(true); }}/>
+      {retakeOpen && <RetakeQuiz userId={userId} onClose={()=>setRetakeOpen(false)} onSaved={(label)=>{ setRetakeOpen(false); setResultLabel(label); toast('🌱 Your plan is updated'); load(); }}/>}
+      <UpgradeModal open={upgradeOpen} onClose={()=>setUpgradeOpen(false)} access={access}/>
       {backlogOpen && (
         <div onClick={()=>setBacklogOpen(false)} style={{position:'fixed',inset:0,background:'rgba(0,0,0,0.5)',display:'flex',alignItems:'center',justifyContent:'center',zIndex:200}}>
           <div onClick={e=>e.stopPropagation()} style={{background:'white',borderRadius:24,padding:26,width:520,maxWidth:'95vw',maxHeight:'85vh',overflowY:'auto'}}>
@@ -2949,16 +3348,7 @@ export default function Dashboard() {
                 setTodaySleep(rows[0]);
                 // Award sleep health reward (+2 if >=6h, matching old stepper)
                 const durationH = rows[0].duration_minutes / 60;
-                const sleepStats = { ...manualStats, sleep: durationH };
-                const afterAward = await awardStatHealth(sleepStats);
-                // Persist sleep into daily stats log for weekly reflection
-                try {
-                  const log = JSON.parse(localStorage.getItem('bloom-daily-stats-log') || '{}');
-                  log[today] = { ...(log[today]||{}), sleep: durationH };
-                  localStorage.setItem('bloom-daily-stats-log', JSON.stringify(log));
-                } catch {}
-                setManualStats(afterAward);
-                localStorage.setItem('bloom-daily-stats', JSON.stringify(afterAward));
+                await saveStats({ ...manualStats, sleep: durationH });
               }
               const ws = getWeekStartStr();
               const { data: week } = await supabase.from('sleep_logs').select('bedtime,wake_time,quality_score,logged_at').eq('user_id',userId).gte('logged_at',ws).order('logged_at',{ascending:true});
@@ -2970,17 +3360,37 @@ export default function Dashboard() {
       )}
       {weeklyReflOpen && (
         <WeeklyReflectionModal
+          key={`${reflWeek}-${reflScheduleSetup}`}
           showScheduleSetup={reflScheduleSetup}
+          weekStartOverride={reflWeek}
           manualStats={manualStats}
-          onClose={()=>{ setWeeklyReflOpen(false); setReflScheduleSetup(false); }}
-          onSaved={()=>toast('✨ Reflection saved — great work this week!')}
+          onScheduleSet={()=>{ try { setReflSchedule(JSON.parse(localStorage.getItem('bloom-reflection-schedule') || 'null')); } catch {} }}
+          onClose={()=>{
+            // auto-prompt closed without saving → don't nag again until tomorrow
+            try {
+              if (reflAuto && reflWeek && localStorage.getItem('bloom-last-reflection-week') !== reflWeek)
+                localStorage.setItem('bloom-reflection-snoozed', `${reflWeek}|${localDateStr()}`);
+            } catch {}
+            setWeeklyReflOpen(false); setReflScheduleSetup(false); setReflAuto(false);
+          }}
+          onSaved={(ok)=>toast(ok===false ? '✨ Reflection saved on this device (cloud sync failed — see notes)' : '✨ Reflection saved — great work this week!')}
         />
       )}
       {shopOpen      && <ShopModal/>}
       {donateOpen    && <DonateModal/>}
       {reflOpen      && <ReflModal week={week} refl={refl} setRefl={setRefl} submitRefl={submitRefl}/>}
       {customHabitOpen && <CustomHabitModal onClose={()=>setCustomHabitOpen(false)}/>}
-      {statsLogOpen  && <StatsLogModal manualStats={manualStats} setManualStats={setManualStats} awardStatHealth={awardStatHealth} setStatsLogOpen={setStatsLogOpen}/>}
+      {progressOpen && (
+        <WeeklyReflectionModal
+          mode="view"
+          manualStats={manualStats}
+          onClose={()=>setProgressOpen(false)}
+          onSaved={(ok)=>toast(ok===false ? '✨ Reflection saved on this device (cloud sync failed)' : '✨ Reflection saved')}
+        />
+      )}
+      {planPillar && <PlanPillarModal pillar={planPillar} onClose={()=>setPlanPillar(null)} onPlanned={(msg)=>toast(msg)}/>}
+      {connectionOpen && <ConnectionLogModal onClose={()=>setConnectionOpen(false)} onChange={onConnectionsChanged}/>}
+      {statsLogOpen  && <StatsLogModal manualStats={manualStats} saveStats={saveStats} setStatsLogOpen={setStatsLogOpen} focusKey={typeof statsLogOpen==='string' ? statsLogOpen : null}/>}
       {healthInfoOpen && (()=>{
         const todayKey = new Date().toISOString().split('T')[0];
         const defs = [
@@ -2988,6 +3398,7 @@ export default function Dashboard() {
           {key:'mindfulness', label:'Mindfulness', goal:10,  goalText:'10 min', reward:STAT_GOALS.mindfulness.reward, fmt:v=>`${trimNum(v)} min`},
           {key:'movement',    label:'Movement',    goal:15,  goalText:'15 min', reward:STAT_GOALS.movement.reward,    fmt:v=>`${trimNum(v)} min`},
           {key:'sleep',       label:'Sleep',       goal:6,   goalText:'6 h',    reward:0,                             fmt:v=>`${Math.floor(v)} h ${Math.round((v%1)*60)} min`},
+          {key:'connection',  label:'Connection',  goal:1,   goalText:'1 moment', reward:STAT_GOALS.connection.reward,  fmt:v=>`${v} moment${Number(v)===1?'':'s'}`},
         ];
         const pillars = defs.map(d=>{
           const v = Number(manualStats[d.key]||0);
@@ -3010,6 +3421,7 @@ export default function Dashboard() {
             onClose={()=>setHealthInfoOpen(false)}
             onLogStats={()=>setStatsLogOpen(true)}
             onLogSleep={()=>setSleepLogOpen(true)}
+            onLogConnection={()=>{ setHealthInfoOpen(false); setConnectionOpen(true); }}
             onGoNourish={()=>setTab('nourish')}
             onGoHabits={()=>setTab('habits')}
           />
@@ -3034,10 +3446,12 @@ export default function Dashboard() {
         @keyframes heartFloat{0%{transform:translateY(0) scale(0.5);opacity:0}20%{opacity:1;transform:scale(1.2)}100%{transform:translateY(-80px) scale(0.8);opacity:0}}
         .toast.show{opacity:1!important;transform:translateX(-50%) translateY(0)!important;}
         *{min-width:0;}
+        .habits-scroll>*{flex:0 0 240px;scroll-snap-align:start;}
+        .habits-scroll::-webkit-scrollbar{height:6px}.habits-scroll::-webkit-scrollbar-thumb{background:#e0dbd2;border-radius:99px}
         body{padding-top:env(safe-area-inset-top);padding-bottom:env(safe-area-inset-bottom);}
         @supports(padding-top:env(safe-area-inset-top)){.topbar-safe{padding-top:calc(13px + env(safe-area-inset-top))!important;}}
-        @media(max-width:1100px){.dash-main-grid{grid-template-columns:1fr!important}.stats-row{grid-template-columns:repeat(2,1fr)!important}.routine-grid{grid-template-columns:1fr!important}.community-grid{grid-template-columns:1fr!important}.planner-grid-layout{grid-template-columns:1fr!important}}
-        @media(max-width:600px){.dash-main-grid{grid-template-columns:1fr!important}#bloom-toast{white-space:normal!important;text-align:center;max-width:80vw}}
+        @media(max-width:1100px){.dash-main-grid{grid-template-columns:1fr!important}.stats-row{grid-template-columns:repeat(3,1fr)!important}.routine-grid{grid-template-columns:1fr!important}.community-grid{grid-template-columns:1fr!important}.planner-grid-layout{grid-template-columns:1fr!important}}
+        @media(max-width:600px){.dash-main-grid{grid-template-columns:1fr!important}.stats-row{grid-template-columns:repeat(2,1fr)!important}#bloom-toast{white-space:normal!important;text-align:center;max-width:80vw}}
       `}</style>
     </div>
   );

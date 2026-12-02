@@ -82,7 +82,7 @@ export default function CalendarConnectionModal({ userId, onConnected, onClose }
               marginBottom: 28,
               lineHeight: 1.6,
             }}>
-              Bloom reads your calendar to find free time for wellness. Choose how you want to connect:
+              WELL reads your calendar to find free time for wellness. Choose how you want to connect:
             </div>
 
             {/* Google Calendar */}
@@ -198,7 +198,7 @@ export default function CalendarConnectionModal({ userId, onConnected, onClose }
               marginBottom: 24,
               lineHeight: 1.6,
             }}>
-              You'll be redirected to Google to authorize Bloom. Only your calendar is shared—we never get your password.
+              You'll be redirected to Google to authorize WELL. Only your calendar is shared—we never get your password.
             </div>
 
             <button

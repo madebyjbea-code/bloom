@@ -10,34 +10,37 @@ const EMOJIS = [
   '🧠','💊','🫁','❤️','🌸','🔬','📝','⏰',
 ];
 
+// "Build my own" asks which pillar it belongs to (stored as the habit's category)
 const CATEGORIES = [
-  { key: 'movement',    label: '🏃 Movement' },
-  { key: 'nutrition',   label: '🥗 Nutrition' },
   { key: 'sleep',       label: '😴 Sleep' },
+  { key: 'movement',    label: '🏃 Movement' },
+  { key: 'nutrition',   label: '🥗 Nourish' },
+  { key: 'water',       label: '💧 Hydration' },
   { key: 'mindfulness', label: '🧘 Mindfulness' },
-  { key: 'wellness',    label: '🌿 Wellness' },
+  { key: 'connection',  label: '🤝 Connection' },
+  { key: 'wellness',    label: '🌿 Other' },
 ];
 
 const GUIDE_SUGGESTIONS = [
-  { name: 'Morning sunlight (10 min)', emoji: '☀️', category: 'wellness',    coins: 20, ge: 5  },
+  { name: 'Morning sunlight (10 min)', emoji: '☀️', category: 'sleep',    coins: 20, ge: 5  },
   { name: 'Protein breakfast',         emoji: '🥚', category: 'nutrition',   coins: 25, ge: 0  },
   { name: 'Walk after meals',          emoji: '🚶', category: 'movement',    coins: 20, ge: 8  },
   { name: 'No screens before bed',     emoji: '📵', category: 'sleep',       coins: 20, ge: 0  },
   { name: 'Breathwork (5 min)',         emoji: '🫁', category: 'mindfulness', coins: 15, ge: 0  },
   { name: 'Journalling',               emoji: '✍️', category: 'mindfulness', coins: 15, ge: 0  },
-  { name: 'Cold shower',               emoji: '🚿', category: 'wellness',    coins: 20, ge: 0  },
+  { name: 'Cold shower',               emoji: '🚿', category: 'mindfulness',    coins: 20, ge: 0  },
   { name: 'Plant-based meal',          emoji: '🌱', category: 'nutrition',   coins: 20, ge: 20 },
   { name: 'Gratitude log',             emoji: '🌸', category: 'mindfulness', coins: 15, ge: 0  },
   { name: 'Stretch (10 min)',           emoji: '🤸', category: 'movement',    coins: 15, ge: 0  },
   { name: 'Read (20 min)',             emoji: '📖', category: 'mindfulness', coins: 15, ge: 0  },
-  { name: 'Hydration goal (2L)',       emoji: '💧', category: 'wellness',    coins: 15, ge: 5  },
+  { name: 'Hydration goal (2L)',       emoji: '💧', category: 'water',    coins: 15, ge: 5  },
 ];
 
 export default function CustomHabitModal({ onClose }) {
   const [tab, setTab]             = useState('suggest');
   const [habitName, setHabitName] = useState('');
   const [selectedEmoji, setEmoji] = useState('🌿');
-  const [category, setCategory]   = useState('wellness');
+  const [category, setCategory]   = useState('movement');
   const [coins, setCoins]         = useState(20);
   const [time, setTime]           = useState('');
   const [added, setAdded]         = useState([]);
@@ -121,7 +124,7 @@ export default function CustomHabitModal({ onClose }) {
         {tab === 'suggest' && (
           <div>
             <div style={{ background: '#f3f8f3', border: '1px solid #b5ceb5', borderRadius: 12, padding: '12px 14px', marginBottom: 16, fontSize: 12, color: '#5a7a5a', lineHeight: 1.6 }}>
-              🌿 These habits are taken directly from the <strong>Bloom Wellness Guide</strong>. Add the ones that fit where you're starting from and track them here.
+              🌿 These habits are taken directly from the <strong>WELL Wellness Guide</strong>. Add the ones that fit where you're starting from and track them here.
             </div>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
               {GUIDE_SUGGESTIONS.map(s => {

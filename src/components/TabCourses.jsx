@@ -1,10 +1,11 @@
 'use client';
 
-// TabCourses.jsx — Coming Soon page for Bloom courses
+// TabCourses.jsx — Coming Soon page for WELL courses
 // Describes Living Well and handles coaching waitlist/interest capture
 
 import { useState, useEffect } from 'react';
 import { supabase } from '../lib/supabase';
+import { useContent, COURSES_DEFAULT } from '../lib/content';
 
 const SPOTS_TOTAL   = 3;  // Change this to open more spots
 const WAITLIST_OPEN = true; // Set false to hide waitlist entirely
@@ -17,10 +18,12 @@ export default function TabCourses({ userId, toast }) {
   useEffect(() => {
     (async () => {
       // Get total applicant count
-      const { count } = await supabase
-        .from('coaching_interest')
-        .select('*', { count: 'exact', head: true });
-      setApplicantCount(count || 0);
+      const { data: n, error: nErr } = await supabase.rpc('coaching_interest_count');
+      if (!nErr && typeof n === 'number') setApplicantCount(n);
+      else {
+        const { count } = await supabase.from('coaching_interest').select('*', { count: 'exact', head: true });
+        setApplicantCount(count || 0);
+      }
 
       // Check if this user already applied
       if (userId) {
@@ -82,6 +85,11 @@ export default function TabCourses({ userId, toast }) {
     }}>{text}</span>
   );
 
+  // Text comes from Admin → Courses (falls back to the original copy)
+  const saved = useContent('courses_page', null);
+  const page = { ...COURSES_DEFAULT, ...(saved || {}), featured: { ...COURSES_DEFAULT.featured, ...((saved || {}).featured || {}) } };
+  const F = page.featured;
+
   return (
     <div style={{ padding: '22px 26px', maxWidth: 680, fontFamily: 'DM Sans, sans-serif' }}>
 
@@ -89,23 +97,23 @@ export default function TabCourses({ userId, toast }) {
         Learn & Grow 🌿
       </h2>
       <p style={{ fontSize: 13, color: '#888', lineHeight: 1.6, marginBottom: 28 }}>
-        Evidence-backed courses and personalised coaching — built around your Wellness Archetype. Coming soon.
+        {page.intro}
       </p>
 
       {/* ── Living Well Course ──────────────────────────────────────────── */}
       <div style={{ ...CARD, borderTop: '3px solid #8aad8a' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 16 }}>
           <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
-            {TAG('#3a6a3a', '#f0f7f0', 'Coming Soon')}
+            {F.tag && TAG('#3a6a3a', '#f0f7f0', F.tag)}
           </div>
-          <span style={{ fontSize: 28 }}>🌱</span>
+          <span style={{ fontSize: 28 }}>{F.emoji}</span>
         </div>
 
         <h3 style={{ fontFamily: 'Instrument Serif, serif', fontSize: 22, fontWeight: 400, color: '#1a1a1a', marginBottom: 6 }}>
-          Living Well
+          {F.title}
         </h3>
         <p style={{ fontSize: 13, color: '#5a5a50', lineHeight: 1.7, marginBottom: 20 }}>
-          A self-paced course built around the foundations that actually move the needle — sleep, nourishment, movement, stress, and the habits that hold it all together. Every module is grounded in peer-reviewed research and tailored to how <em>your</em> archetype engages with change.
+          {F.description}
         </p>
 
         {/* What's inside */}
@@ -114,15 +122,8 @@ export default function TabCourses({ userId, toast }) {
             What's inside
           </div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-            {[
-              { emoji: '😴', title: 'Sleep as a foundation', body: 'Why sleep quality matters more than quantity, and how your chronotype shapes the optimal window for your body.' },
-              { emoji: '🥗', title: 'Nourishment without rules', body: 'Building a relationship with food that supports energy, mood, and long-term health — no tracking, no restriction.' },
-              { emoji: '🏃', title: 'Movement that fits your life', body: 'How to find and sustain a movement practice that works with your energy patterns, not against them.' },
-              { emoji: '🧘', title: 'Stress & recovery', body: 'The science of the stress response, nervous system regulation, and why rest is as important as output.' },
-              { emoji: '🌿', title: 'Habit architecture', body: 'How to design habits that stick using your archetype\'s natural strengths — and how to work with your weak spots.' },
-              { emoji: '🔬', title: 'The science layer', body: 'Every module links to the peer-reviewed research behind it. Understand why, not just what.' },
-            ].map(m => (
-              <div key={m.title} style={{ display: 'flex', gap: 12, alignItems: 'flex-start', padding: '12px 14px', background: '#f7f3ed', borderRadius: 14 }}>
+            {(F.modules || []).map(m => (
+              <div key={m.title + m.emoji} style={{ display: 'flex', gap: 12, alignItems: 'flex-start', padding: '12px 14px', background: '#f7f3ed', borderRadius: 14 }}>
                 <span style={{ fontSize: 20, flexShrink: 0 }}>{m.emoji}</span>
                 <div>
                   <div style={{ fontSize: 13, fontWeight: 600, color: '#2a2a2a', marginBottom: 2 }}>{m.title}</div>
@@ -135,11 +136,7 @@ export default function TabCourses({ userId, toast }) {
 
         {/* Format */}
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 20 }}>
-          {[
-            '📖 Self-paced',
-            '🎯 Archetype-personalised',
-            '🔬 Science-backed',
-          ].map(tag => (
+          {(F.tags || []).map(tag => (
             <span key={tag} style={{ fontSize: 11, padding: '5px 12px', background: '#f0f7f0', border: '1px solid #b5ceb5', borderRadius: 99, color: '#3a6a3a', fontWeight: 500 }}>
               {tag}
             </span>
@@ -148,9 +145,9 @@ export default function TabCourses({ userId, toast }) {
 
         {/* Access note for beta members */}
         <div style={{ background: 'linear-gradient(135deg, #f0f7f0, #e8f0e8)', border: '1.5px solid #b5ceb5', borderRadius: 14, padding: '12px 16px', marginBottom: 18 }}>
-          <div style={{ fontSize: 12, fontWeight: 600, color: '#3a6a3a', marginBottom: 3 }}>🎁 Beta members get this free</div>
+          <div style={{ fontSize: 12, fontWeight: 600, color: '#3a6a3a', marginBottom: 3 }}>{F.noteTitle}</div>
           <div style={{ fontSize: 12, color: '#5a7a5a', lineHeight: 1.5 }}>
-            Current founding members receive Living Well included when it launches. After that it becomes part of the premium plan.
+            {F.noteBody}
           </div>
         </div>
 
@@ -168,12 +165,8 @@ export default function TabCourses({ userId, toast }) {
           On the horizon
         </div>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-          {[
-            { emoji: '🌙', title: 'Cycle Syncing', body: 'Training, nutrition, and habit stacks aligned with your menstrual cycle phases.' },
-            { emoji: '🍂', title: 'Preparing to Hibernate', body: 'An autumn reset — winding down, building resilience, preparing your body for winter.' },
-            { emoji: '❄️', title: 'Holiday Season Special', body: 'Maintaining your foundations through the most disruptive time of year.' },
-          ].map(c => (
-            <div key={c.title} style={{ display: 'flex', gap: 12, alignItems: 'flex-start' }}>
+          {(page.horizon || []).map(c => (
+            <div key={c.title + c.emoji} style={{ display: 'flex', gap: 12, alignItems: 'flex-start' }}>
               <span style={{ fontSize: 18, flexShrink: 0 }}>{c.emoji}</span>
               <div>
                 <div style={{ fontSize: 13, fontWeight: 600, color: '#2a2a2a', marginBottom: 2 }}>{c.title}</div>

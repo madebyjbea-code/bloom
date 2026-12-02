@@ -1,6 +1,6 @@
 'use client';
 
-// Home screen: today's time-blocked plan (calendar + Bloom blocks) with "Add to day".
+// Home screen: today's time-blocked plan (calendar + WELL blocks) with "Add to day".
 // Kept as its own file so Dashboard's existing import keeps working.
 
 import DayPlanner from './DayPlanner';

@@ -1,4 +1,4 @@
-import { supabase } from '../../../../lib/supabase';
+import { adminClient, getAppUser } from '../../../../lib/serverAuth';
 import { NextRequest, NextResponse } from 'next/server';
 
 /**
@@ -13,14 +13,15 @@ import { NextRequest, NextResponse } from 'next/server';
  */
 export async function POST(req: NextRequest) {
   try {
-    const { userId } = await req.json();
-
-    if (!userId || typeof userId !== 'string') {
-      return NextResponse.json({ error: 'userId required' }, { status: 400 });
-    }
-    const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-    if (!uuidRe.test(userId)) {
-      return NextResponse.json({ error: 'userId must be a valid UUID' }, { status: 400 });
+    // Only ever deletes the signed-in member's own data
+    const me = await getAppUser(req);
+    if (!me) return NextResponse.json({ error: 'Not signed in' }, { status: 401 });
+    const userId = me.userId;
+    const supabase = adminClient();
+    if (!userId) {
+      // Signed in but never created an account — just remove the sign-in
+      await supabase.auth.admin.deleteUser(me.authId).catch(() => {});
+      return NextResponse.json({ success: true, deleted_at: new Date().toISOString(), summary: [] });
     }
 
     console.log(`[GDPR] Delete start — userId: ${userId}`);
@@ -54,10 +55,31 @@ export async function POST(req: NextRequest) {
       { table: 'feedback',               col: 'user_id' },
       { table: 'community_posts',        col: 'user_id' },
       { table: 'user_stats',             col: 'user_id' },
+      { table: 'pillar_daily',           col: 'user_id' },
+      { table: 'pillar_checkins',        col: 'user_id' },
+      { table: 'sleep_logs',             col: 'user_id' },
+      { table: 'habit_schedules',        col: 'user_id' },
+      { table: 'coaching_interest',      col: 'user_id' },
+      { table: 'quiz_answers',           col: 'user_id' },
+      { table: 'user_plan_answers',      col: 'user_id' },
+      { table: 'app_admins',             col: 'user_id' },
       { table: 'users',                  col: 'id' },      // root — must be last
     ];
 
     const summary: { table: string; status: string; count: number }[] = [];
+
+    // Revoke WELL's Google Calendar access before the tokens are deleted.
+    try {
+      const { data: u } = await supabase.from('users')
+        .select('google_calendar_token, google_calendar_refresh_token').eq('id', userId).maybeSingle();
+      const token = u?.google_calendar_refresh_token || u?.google_calendar_token;
+      if (token) await fetch(`https://oauth2.googleapis.com/revoke?token=${encodeURIComponent(token)}`, { method: 'POST' });
+    } catch (e) { console.warn('[GDPR] google revoke', e); }
+
+    // Public-quiz result saved under their email (before they joined).
+    if (me.email) {
+      try { await supabase.from('quiz_leads').delete().ilike('email', me.email); } catch (e) { console.warn('[GDPR] quiz_leads', e); }
+    }
 
     for (const { table, col } of targets) {
       const { error, data } = await supabase
@@ -75,6 +97,9 @@ export async function POST(req: NextRequest) {
         summary.push({ table, status: 'ok', count: count ?? 0 });
       }
     }
+
+    // Finally remove the sign-in itself
+    try { await supabase.auth.admin.deleteUser(me.authId); } catch (e) { console.warn('[GDPR] auth user', e); }
 
     const deletedAt = new Date().toISOString();
     console.log(`[GDPR] Complete — ${userId} — ${deletedAt}`);

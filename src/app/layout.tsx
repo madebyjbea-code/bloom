@@ -2,13 +2,13 @@ import type { Metadata, Viewport } from 'next';
 import './globals.css';
 
 export const metadata: Metadata = {
-  title: 'well with j bea',
-  description: 'Spring Energy Reset Program',
+  title: 'WELL with J Bea',
+  description: 'Daily habits across six pillars: sleep, movement, nourishment, hydration, mindfulness and connection.',
   manifest: '/manifest.json',
   appleWebApp: {
     capable: true,
     statusBarStyle: 'black-translucent',
-    title: 'well with j bea',
+    title: 'WELL',
   },
 };
 

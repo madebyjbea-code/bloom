@@ -1,6 +1,6 @@
 importScripts('https://cdn.onesignal.com/sdks/web/v16/OneSignalSDK.sw.js');
 
-// Bloom service worker
+// WELL service worker
 //
 // Previous version served EVERYTHING cache-first, and because this file never
 // changed between deploys, phones kept showing the first version they ever
