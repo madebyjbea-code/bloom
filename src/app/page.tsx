@@ -63,6 +63,12 @@ export default function Home() {
         <div style={{ textAlign: 'center' }}>
           <div style={{ fontSize: 48, marginBottom: 16 }}>🌱</div>
           <p style={{ fontSize: 14, color: '#888', fontFamily: 'DM Sans, sans-serif' }}>Loading...</p>
+          {/* Visible before the app starts, so Google and search engines can see what WELL is */}
+          <p style={{ maxWidth: 360, margin: '28px auto 0', fontSize: 12, color: '#999', lineHeight: 1.6, fontFamily: 'DM Sans, sans-serif' }}>
+            WELL helps you build steady daily habits across six pillars: sleep, movement, nourishment, hydration,
+            mindfulness and connection, with an optional Google Calendar connection to find time for them.
+            <br /><a href="/privacy" style={{ color: '#5a7a5a' }}>Privacy policy</a> · JBEA Studios
+          </p>
         </div>
       </div>
     );
