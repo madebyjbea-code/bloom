@@ -1,6 +1,7 @@
 'use client';
-// New member set-up (they're already signed in with their email):
-//   intro → the WELL quiz → result → name, avatar and access code → app.
+// New member set-up:
+//   intro → the WELL quiz → result → (sign in, if needed) → name, avatar
+//   and access code → app.
 // The quiz and its scoring live in lib/quiz.js; the screens in QuizFlow /
 // QuizResult. Existing members never see this: they're connected on the
 // LinkAccount screen.
@@ -38,7 +39,16 @@ function savedPublicQuiz() {
   } catch { return null; }
 }
 
-export default function Onboarding({ onComplete }) {
+function readPendingQuiz() {
+  try {
+    if (!localStorage.getItem('well-pending-setup')) return null;
+    const s = JSON.parse(localStorage.getItem('well-quiz') || 'null');
+    if (!s?.answers || Date.now() - (s.at || 0) >= 60 * 86400000) return null;
+    return s;
+  } catch { return null; }
+}
+
+export default function Onboarding({ onComplete, onNeedSignIn }) {
   const [phase, setPhase] = useState('intro'); // intro | quiz | result | details
   const [prefill, setPrefill] = useState(null);
   const [out, setOut] = useState(null); // QuizFlow output
@@ -50,7 +60,44 @@ export default function Onboarding({ onComplete }) {
   const [error, setError] = useState('');
   const setHabits = useStore((s) => s.setHabits);
 
-  useEffect(() => { setPrefill(savedPublicQuiz()); }, []);
+  useEffect(() => {
+    const pending = readPendingQuiz();
+    if (!pending) { setPrefill(savedPublicQuiz()); return; }
+    setOut({
+      answers: pending.answers,
+      consent: !!pending.consent,
+      barriers: pending.barriers || [],
+      barriersOther: pending.barriersOther || '',
+    });
+    setFocusChoice(Array.isArray(pending.focusChoice) ? pending.focusChoice : []);
+    let cancelled = false;
+    supabase.auth.getSession().then(({ data }) => {
+      if (!cancelled) setPhase(data?.session ? 'details' : 'result');
+    }).catch(() => { if (!cancelled) setPhase('result'); });
+    return () => { cancelled = true; };
+  }, []);
+
+  async function beginSetup() {
+    const { data } = await supabase.auth.getSession();
+    if (!data?.session) {
+      try {
+        localStorage.setItem('well-pending-setup', '1');
+        if (out?.answers) {
+          localStorage.setItem('well-quiz', JSON.stringify({
+            answers: out.answers,
+            consent: !!out.consent,
+            barriers: out.barriers || [],
+            barriersOther: out.barriersOther || '',
+            focusChoice,
+            at: Date.now(),
+          }));
+        }
+      } catch {}
+      onNeedSignIn?.();
+      return;
+    }
+    setPhase('details');
+  }
 
   const result = useMemo(() => (out ? computeResult(out.answers, { consent: out.consent, barriers: out.barriers, focusChoice }) : null), [out, focusChoice]);
 
@@ -95,7 +142,7 @@ export default function Onboarding({ onComplete }) {
           content: 'Just started their WELL plan! Let’s bloom 🌱', post_type: 'milestone',
         });
       } catch {}
-      try { localStorage.removeItem('well-quiz'); } catch {}
+      try { localStorage.removeItem('well-quiz'); localStorage.removeItem('well-pending-setup'); } catch {}
       track('account_created');
       onComplete();
     } catch (err) {
@@ -158,7 +205,7 @@ export default function Onboarding({ onComplete }) {
         focusChoice={focusChoice}
         onFocusChoice={setFocusChoice}
         primaryLabel="Set up my plan"
-        onPrimary={() => setPhase('details')}
+        onPrimary={beginSetup}
         secondary={<button onClick={() => setPhase('quiz')} style={{ background: 'none', border: 'none', color: '#5a7a5a', fontSize: 14, cursor: 'pointer', fontFamily: FONT, padding: 8 }}>Change my answers</button>}
       />
     );
