@@ -12,7 +12,7 @@ import AvatarCircle from './AvatarCircle';
 import ConnectionLogModal from './ConnectionLogModal';
 import { getConnections, addConnection } from '../lib/connection';
 import PlanPillarModal from './PlanPillarModal';
-import { getPlannedTimes, fmtTime } from '../lib/pillarPlans';
+import { getPlannedTimes, fmtTime, getTodayHow } from '../lib/pillarPlans';
 import { getMinimums, syncPillarDay, pullPillarHistory, backfillLocalHistory } from '../lib/pillars';
 import { buildAvatarUrl } from '../lib/avatarUrl';
 import ProgressStats from './ProgressStats';
@@ -51,6 +51,7 @@ import { getPlanAnswers, deletePlanAnswers } from '../lib/planAnswers';
 import { authFetch, signOutEverywhere } from '../lib/authClient';
 import { UpgradeModal, ProgramBanner, FreeBanner, LockedTab, RestingCompanion, PlanSettings } from './AccessUI';
 import { saveGoogleCalendarTokens } from '../lib/calendarIntegration';
+import { PillarHowSheet } from './PillarHowPicker';
 
 
 const ROUTINES = {
@@ -97,9 +98,9 @@ const ROUTINES = {
 // Green Energy causes. Pledges only for now — swap in real partner names
 // once the donation pool and partners are chosen (see the spec).
 const PLANET_CAUSES = [
-  { name: 'Trees & nature', emoji: '🌳' },
-  { name: 'Oceans & water', emoji: '🌊' },
-  { name: 'A local Dutch project', emoji: '🏡' },
+  { name: 'Protecting plants & wildlife', emoji: '🌳' },
+  { name: 'Cleaning water sources', emoji: '🌊' },
+  { name: 'Equitable healthcare access', emoji: '🏥' },
 ];
 const PLEDGE_NOTE = 'Pledges, not payments yet: no money moves today. When the WELL donation pool starts, a share of revenue is donated each month, split between causes by how the cohort pledged.';
 
@@ -637,7 +638,10 @@ export default function Dashboard() {
   const [feedbackOpen, setFeedbackOpen]       = useState(false);
   const [connectionOpen, setConnectionOpen] = useState(false);
   const [planPillar, setPlanPillar] = useState(null); // { key, label, icon } → "＋ Plan it" sheet
+  const [howFor, setHowFor] = useState(null); // { key, label, icon, then } — the "how today?" sheet
+function askHow(key, label, icon, then) { setHowFor({ key, label, icon, then }); }
   const [autoRoutine, setAutoRoutine] = useState(null); // { key, t } handed to the Routines tab
+  const [planTick, setPlanTick] = useState(0); // bumps when a plan changes so the cards redraw
   const [progressOpen, setProgressOpen] = useState(false); // Progress view — the reflection summary, any week
   const [connToday, setConnToday] = useState(() => { try { return getConnections(); } catch { return []; } });
   const [statsLogOpen, setStatsLogOpen] = useState(false); // false | true (all pillars) | 'water' | 'mindfulness' | 'movement'
@@ -2215,11 +2219,15 @@ export default function Dashboard() {
   // Small row at the foot of each pillar card: planned time + "＋ Plan"
   const PlanRow=({ pillarKey, label, icon })=>{
     const t=getPlannedTimes()[pillarKey];
+    const how=getTodayHow(pillarKey);
     return(
-      <div style={{display:'flex',alignItems:'center',justifyContent:'space-between',gap:4,marginTop:7}}>
-        <span style={{fontSize:10,color:'#5a7a5a',fontWeight:600}}>{t?`⏰ ${fmtTime(t)}`:''}</span>
-        <button onClick={e=>{e.stopPropagation(); setPlanPillar({key:pillarKey,label,icon});}} aria-label={`Plan ${label}`}
-          style={{fontSize:10,fontWeight:600,color:'#5a7a5a',background:'#f3f8f3',border:'1px solid #cfdccf',borderRadius:99,padding:'2px 8px',cursor:'pointer',fontFamily:'DM Sans,sans-serif'}}>＋ Plan</button>
+      <div style={{marginTop:7}}>
+        {how && <div style={{fontSize:10.5,color:'#3a6a3a',fontWeight:600,marginBottom:4,lineHeight:1.3}}>🎯 {how.label}</div>}
+        <div style={{display:'flex',alignItems:'center',justifyContent:'space-between',gap:4}}>
+          <span style={{fontSize:10,color:'#5a7a5a',fontWeight:600}}>{t?`⏰ ${fmtTime(t)}`:''}</span>
+          <button onClick={e=>{e.stopPropagation(); setPlanPillar({key:pillarKey,label,icon});}} aria-label={`Plan ${label}`}
+            style={{fontSize:10,fontWeight:600,color:'#5a7a5a',background:'#f3f8f3',border:'1px solid #cfdccf',borderRadius:99,padding:'2px 8px',cursor:'pointer',fontFamily:'DM Sans,sans-serif'}}>＋ Plan</button>
+        </div>
       </div>
     );
   };
@@ -2333,7 +2341,7 @@ export default function Dashboard() {
                     sub:connToday.length?[withOthers&&`${withOthers} with others`,withSelf&&`${withSelf} with self`].filter(Boolean).join(' · '):'tap to log'},
                 ];
                 return cards.map(x=>(
-                  <div key={x.l} onClick={x.open} style={{background:x.met?'#f8fcf8':'white',border:`1.5px solid ${x.met?'#8aad8a':'#e8e4de'}`,borderRadius:16,padding:16,cursor:'pointer',transition:'all 0.2s',position:'relative'}}
+                  <div key={x.l} onClick={()=>askHow(x.key,x.l,x.icon,x.open)} style={{background:x.met?'#f8fcf8':'white',border:`1.5px solid ${x.met?'#8aad8a':'#e8e4de'}`,borderRadius:16,padding:16,cursor:'pointer',transition:'all 0.2s',position:'relative'}}
                     onMouseOver={e=>e.currentTarget.style.borderColor='#8aad8a'}
                     onMouseOut={e=>e.currentTarget.style.borderColor=x.met?'#8aad8a':'#e8e4de'}>
                     {x.met&&<div style={{position:'absolute',top:10,right:10,width:18,height:18,borderRadius:'50%',background:'#8aad8a',color:'white',fontSize:10,fontWeight:700,display:'flex',alignItems:'center',justifyContent:'center'}}>✓</div>}
@@ -2816,9 +2824,6 @@ export default function Dashboard() {
             </div>
           ))}
         </div>
-      </div>
-      <div style={{background:'#f0fdf4',border:'1.5px solid rgba(78,203,113,0.3)',borderRadius:14,padding:'13px 16px',fontSize:12,color:'#276a3a',lineHeight:1.6}}>
-        🔬 Poore &amp; Nemecek (2018, Science): plant-based food choices reduce individual food emissions by up to 73%.
       </div>
     </div>
   );
@@ -3388,7 +3393,7 @@ export default function Dashboard() {
           onSaved={(ok)=>toast(ok===false ? '✨ Reflection saved on this device (cloud sync failed)' : '✨ Reflection saved')}
         />
       )}
-      {planPillar && <PlanPillarModal pillar={planPillar} onClose={()=>setPlanPillar(null)} onPlanned={(msg)=>toast(msg)}/>}
+      {planPillar && <PlanPillarModal pillar={planPillar} onClose={()=>setPlanPillar(null)} onPlanned={(msg)=>{ toast(msg); setPlanTick(n=>n+1); }}/>}{howFor && <PillarHowSheet pillar={howFor} userId={userId} onClose={()=>setHowFor(null)} onContinue={()=>{ const next=howFor.then; setHowFor(null); next?.(); }}/>}
       {connectionOpen && <ConnectionLogModal onClose={()=>setConnectionOpen(false)} onChange={onConnectionsChanged}/>}
       {statsLogOpen  && <StatsLogModal manualStats={manualStats} saveStats={saveStats} setStatsLogOpen={setStatsLogOpen} focusKey={typeof statsLogOpen==='string' ? statsLogOpen : null}/>}
       {healthInfoOpen && (()=>{

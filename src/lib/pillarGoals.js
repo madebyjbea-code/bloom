@@ -15,8 +15,8 @@ export const GOAL_REWARD_COINS = 30;
 // Templates per pillar. `fit` hints at which style it suits (shown as a tag).
 export const GOAL_TEMPLATES = {
   movement: [
-    { name: 'Build strength at home', target: 3, fit: 'Flex',
-      description: 'Short bodyweight sessions you can do in your living room, no equipment needed. Strength training twice a week or more supports energy, sleep and bone health.',
+    { name: 'Home strength training sessions', target: 3, fit: 'Flex',
+      description: 'Short gitbodyweight sessions you can do in your living room, no equipment needed. Strength training twice a week or more supports energy, sleep and bone health.',
       steps: ['Push-up ladder, 15 min', 'Stretch after training, 5 min'] },
     { name: 'Get outside every day', target: 7, fit: 'Any',
       description: 'A daily walk or time in a park. Daylight helps your mood and sleep, especially in winter.',

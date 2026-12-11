@@ -34,3 +34,37 @@ export function fmtTime(t) {
   const [h, m] = t.split(':').map(Number);
   return `${h % 12 || 12}:${String(m).padStart(2, '0')}${h >= 12 ? 'pm' : 'am'}`;
 }
+// ── Today's "how" (one per pillar per day) ───────────────────────────────
+const HOW_KEY = 'bloom-pillar-how';               // { date: { pillar: { source, id?, label, steps? } } }
+const CUSTOM_HOW_KEY = 'bloom-pillar-custom-how'; // { pillar: [label, ...] } reusable "something else"
+
+export function getTodayHow(pillar, day = today()) {
+  return read(HOW_KEY, {})[day]?.[pillar] || null;
+}
+
+export function setTodayHow(pillar, choice, day = today()) {
+  const all = read(HOW_KEY, {});
+  all[day] = { ...(all[day] || {}), [pillar]: choice };
+  // keep about 60 days so progress views can read back
+  const cutoff = Date.now() - 60 * 864e5;
+  for (const d of Object.keys(all)) {
+    if (new Date(`${d}T12:00:00`).getTime() < cutoff) delete all[d];
+  }
+  write(HOW_KEY, all);
+}
+
+export function clearTodayHow(pillar, day = today()) {
+  const all = read(HOW_KEY, {});
+  if (all[day]) { delete all[day][pillar]; write(HOW_KEY, all); }
+}
+
+export function getCustomHows(pillar) {
+  return read(CUSTOM_HOW_KEY, {})[pillar] || [];
+}
+
+export function addCustomHow(pillar, label) {
+  const all = read(CUSTOM_HOW_KEY, {});
+  const list = (all[pillar] || []).filter((l) => l.toLowerCase() !== label.toLowerCase());
+  all[pillar] = [label, ...list].slice(0, 12);
+  write(CUSTOM_HOW_KEY, all);
+}

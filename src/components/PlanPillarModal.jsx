@@ -1,15 +1,16 @@
 'use client';
 
-// "＋ Plan it" for a pillar: put it into a routine (finishing that step covers
-// the pillar automatically) or give it a time today / a usual time.
+// "＋ Plan" for a pillar: put it in a routine step, or give it a time.
 
 import { useState } from 'react';
 import { DEFAULT_ROUTINES, PILLAR_BADGE } from './TabRoutines';
-import { getPlannedTimes, setPlannedTime, clearPlannedTime, fmtTime } from '../lib/pillarPlans';
+import {
+  getPlannedTimes, setPlannedTime, clearPlannedTime, fmtTime,
+} from '../lib/pillarPlans';
 
 const FONT = 'DM Sans,sans-serif';
 
-// A sensible first step for each pillar — every field stays editable
+// A sensible first step for each pillar. Every field stays editable.
 const STEP_PRESETS = {
   movement:    { name: 'Movement', duration: 15, routine: 'morning' },
   mindfulness: { name: 'Breathwork or meditation', duration: 10, routine: 'morning' },
@@ -18,8 +19,7 @@ const STEP_PRESETS = {
   sleep:       { name: 'Lights off on time', duration: 2, routine: 'winddown' },
   nourish:     { name: 'Prep or plan a meal', duration: 15, routine: 'morning' },
 };
-// Sleep and Nourish are logged by their own trackers, so their routine step
-// is a reminder, not an automatic cover.
+// Sleep and Nourish are logged by their own trackers, so their routine step is a reminder.
 const AUTO_COVER = new Set(['movement', 'mindfulness', 'water', 'connection']);
 
 function readCustomSteps() {
@@ -28,6 +28,7 @@ function readCustomSteps() {
 
 export default function PlanPillarModal({ pillar, onClose, onPlanned }) {
   const preset = STEP_PRESETS[pillar.key];
+
   const [mode, setMode] = useState('routine');
   const [routineKey, setRoutineKey] = useState(preset.routine);
   const [name, setName] = useState(preset.name);
@@ -52,14 +53,16 @@ export default function PlanPillarModal({ pillar, onClose, onPlanned }) {
     };
     const next = { ...custom, [routineKey]: [...r.steps, step] };
     try { localStorage.setItem('bloom-routine-steps', JSON.stringify(next)); } catch {}
-    onPlanned?.(`${pillar.icon} Added to ${r.label}${AUTO_COVER.has(pillar.key) ? ' — finishing it covers ' + pillar.label : ''}`);
+    onPlanned?.(`${pillar.icon} Added to ${r.label}${AUTO_COVER.has(pillar.key) ? ' · finishing it covers ' + pillar.label : ''}`);
     onClose();
   }
+
   function saveTime() {
     setPlannedTime(pillar.key, time, { usual });
     onPlanned?.(`⏰ ${pillar.label} planned for ${fmtTime(time)}${usual ? ' every day' : ' today'}`);
     onClose();
   }
+
   function removeTime() {
     clearPlannedTime(pillar.key);
     onPlanned?.(`${pillar.label} time removed`);
@@ -67,7 +70,12 @@ export default function PlanPillarModal({ pillar, onClose, onPlanned }) {
   }
 
   const tab = (k, label) => (
-    <button onClick={() => setMode(k)} style={{ flex: 1, padding: '9px 8px', borderRadius: 99, border: 'none', background: mode === k ? 'white' : 'transparent', fontWeight: mode === k ? 700 : 600, color: mode === k ? '#1a1a16' : '#666', cursor: 'pointer', fontFamily: FONT, fontSize: 13, boxShadow: mode === k ? '0 1px 3px rgba(0,0,0,0.08)' : 'none' }}>{label}</button>
+    <button onClick={() => setMode(k)}
+      style={{ flex: 1, padding: '9px 8px', borderRadius: 99, border: 'none', background: mode === k ? 'white' : 'transparent',
+        fontWeight: mode === k ? 700 : 600, color: mode === k ? '#1a1a16' : '#666', cursor: 'pointer', fontFamily: FONT, fontSize: 13,
+        boxShadow: mode === k ? '0 1px 3px rgba(0,0,0,0.08)' : 'none' }}>
+      {label}
+    </button>
   );
   const input = { width: '100%', boxSizing: 'border-box', padding: '9px 11px', borderRadius: 10, border: '1.5px solid #e8e4de', fontSize: 13, fontFamily: FONT, outline: 'none' };
 
@@ -78,7 +86,7 @@ export default function PlanPillarModal({ pillar, onClose, onPlanned }) {
           <h2 style={{ fontFamily: 'Instrument Serif,serif', fontSize: 22, margin: 0 }}>{pillar.icon} Plan {pillar.label.toLowerCase()}</h2>
           <button onClick={onClose} aria-label="Close" style={{ width: 30, height: 30, borderRadius: '50%', border: '1.5px solid #e8e4de', background: 'transparent', cursor: 'pointer', fontSize: 15 }}>✕</button>
         </div>
-        <p style={{ fontSize: 13, color: '#888', margin: '0 0 14px' }}>Fit it into your day so it happens without relying on willpower.</p>
+        <p style={{ fontSize: 13, color: '#888', margin: '0 0 16px' }}>Add it to a routine, or pick a time. It shows on the card.</p>
 
         <div style={{ display: 'flex', gap: 4, background: '#ebe6dd', borderRadius: 99, padding: 4, marginBottom: 16 }}>
           {tab('routine', '🔁 Add to a routine')}
@@ -87,12 +95,18 @@ export default function PlanPillarModal({ pillar, onClose, onPlanned }) {
 
         {mode === 'routine' ? (
           <>
-            {already.length > 0 && <div style={{ fontSize: 12, color: '#5a7a5a', background: '#f3f8f3', borderRadius: 10, padding: '8px 10px', marginBottom: 12 }}>Already in: {already.map((r) => r.label).join(', ')}</div>}
+            {already.length > 0 && (
+              <div style={{ fontSize: 12, color: '#5a7a5a', background: '#f3f8f3', borderRadius: 10, padding: '8px 10px', marginBottom: 12 }}>
+                Already in: {already.map((r) => r.label).join(', ')}
+              </div>
+            )}
             <div style={{ fontSize: 12, fontWeight: 600, color: '#555', marginBottom: 6 }}>Which routine?</div>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 12 }}>
               {routines.map((r) => (
                 <button key={r.key} onClick={() => setRoutineKey(r.key)}
-                  style={{ padding: '7px 12px', borderRadius: 99, border: `1.5px solid ${routineKey === r.key ? '#5a7a5a' : '#e8e4de'}`, background: routineKey === r.key ? '#f0f7f0' : 'white', color: routineKey === r.key ? '#3a6a3a' : '#555', fontSize: 12.5, fontWeight: 600, cursor: 'pointer', fontFamily: FONT }}>
+                  style={{ padding: '7px 12px', borderRadius: 99, border: `1.5px solid ${routineKey === r.key ? '#5a7a5a' : '#e8e4de'}`,
+                    background: routineKey === r.key ? '#f0f7f0' : 'white', color: routineKey === r.key ? '#3a6a3a' : '#555',
+                    fontSize: 12.5, fontWeight: 600, cursor: 'pointer', fontFamily: FONT }}>
                   {r.icon} {r.label}
                 </button>
               ))}
@@ -104,9 +118,12 @@ export default function PlanPillarModal({ pillar, onClose, onPlanned }) {
             <div style={{ fontSize: 11.5, color: '#888', marginBottom: 14 }}>
               {AUTO_COVER.has(pillar.key)
                 ? <>{PILLAR_BADGE[pillar.key]} Finishing this step on the routine timer covers {pillar.label}{pillar.key === 'water' ? ' (+0.5 L)' : ''}.</>
-                : <>A reminder step — {pillar.label} still counts when you log it{pillar.key === 'sleep' ? ' in the sleep card' : ' in Nourish'}.</>}
+                : <>A reminder step. {pillar.label} still counts when you log it{pillar.key === 'sleep' ? ' in the sleep card' : ' in Nourish'}.</>}
             </div>
-            <button onClick={addToRoutine} style={{ width: '100%', padding: 12, borderRadius: 12, border: 'none', background: '#5a7a5a', color: 'white', fontSize: 14, fontWeight: 600, cursor: 'pointer', fontFamily: FONT }}>Add step</button>
+            <button onClick={addToRoutine}
+              style={{ width: '100%', padding: 12, borderRadius: 12, border: 'none', background: '#5a7a5a', color: 'white', fontSize: 14, fontWeight: 600, cursor: 'pointer', fontFamily: FONT }}>
+              Add step
+            </button>
           </>
         ) : (
           <>
@@ -116,9 +133,19 @@ export default function PlanPillarModal({ pillar, onClose, onPlanned }) {
               <input type="checkbox" checked={usual} onChange={(e) => setUsual(e.target.checked)} style={{ width: 16, height: 16, accentColor: '#5a7a5a' }} />
               Make this my usual time (every day)
             </label>
-            <div style={{ fontSize: 11.5, color: '#888', marginBottom: 14 }}>Shows on the {pillar.label} card. Reminders at this time arrive once notifications launch; with a connected calendar it becomes a calendar block.</div>
-            <button onClick={saveTime} style={{ width: '100%', padding: 12, borderRadius: 12, border: 'none', background: '#5a7a5a', color: 'white', fontSize: 14, fontWeight: 600, cursor: 'pointer', fontFamily: FONT }}>Save time</button>
-            {existing && <button onClick={removeTime} style={{ width: '100%', marginTop: 8, padding: 10, borderRadius: 12, border: '1.5px solid #e8e4de', background: 'white', color: '#888', fontSize: 13, cursor: 'pointer', fontFamily: FONT }}>Remove planned time</button>}
+            <div style={{ fontSize: 11.5, color: '#888', marginBottom: 14 }}>
+              Shows on the {pillar.label} card. Reminders at this time arrive once notifications launch.
+            </div>
+            <button onClick={saveTime}
+              style={{ width: '100%', padding: 12, borderRadius: 12, border: 'none', background: '#5a7a5a', color: 'white', fontSize: 14, fontWeight: 600, cursor: 'pointer', fontFamily: FONT }}>
+              Save time
+            </button>
+            {existing && (
+              <button onClick={removeTime}
+                style={{ width: '100%', marginTop: 8, padding: 10, borderRadius: 12, border: '1.5px solid #e8e4de', background: 'white', color: '#888', fontSize: 13, cursor: 'pointer', fontFamily: FONT }}>
+                Remove planned time
+              </button>
+            )}
           </>
         )}
       </div>

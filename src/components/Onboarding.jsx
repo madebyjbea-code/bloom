@@ -63,6 +63,13 @@ export default function Onboarding({ onComplete, onNeedSignIn }) {
   useEffect(() => {
     const pending = readPendingQuiz();
     if (!pending) { setPrefill(savedPublicQuiz()); return; }
+    // Coming back from sign-in: pick up the quiz where it stopped
+useEffect(() => {
+  try {
+    const p = JSON.parse(localStorage.getItem('well-pending-setup') || 'null');
+    if (p?.out) { setOut(p.out); setFocusChoice(p.focusChoice || []); setPhase('details'); }
+  } catch {}
+}, []);
     setOut({
       answers: pending.answers,
       consent: !!pending.consent,
@@ -76,6 +83,17 @@ export default function Onboarding({ onComplete, onNeedSignIn }) {
     }).catch(() => { if (!cancelled) setPhase('result'); });
     return () => { cancelled = true; };
   }, []);
+
+  // "Set up my plan": needs an account, so sign in first if needed (answers are kept)
+async function startSetup() {
+  const { data } = await supabase.auth.getSession();
+  if (!data?.session) {
+    try { localStorage.setItem('well-pending-setup', JSON.stringify({ out, focusChoice })); } catch {}
+    onNeedSignIn?.();
+    return;
+  }
+  setPhase('details');
+}
 
   async function beginSetup() {
     const { data } = await supabase.auth.getSession();

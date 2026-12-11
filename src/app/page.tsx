@@ -11,24 +11,29 @@ import { useStore } from '../lib/store';
 import { fetchAccount, linkAccount } from '../lib/authClient';
 import { hydrateAccount } from '../lib/hydrateAccount';
 
-// Flow: sign in (email code) → connect to a WELL account → app.
-//   • existing member on a device they already use: connected automatically
-//     with the access code this device remembers
-//   • existing member on a new device: enters their access code once
-//   • new member: quiz → name + access code → account created on the server
-type AppStep = 'loading' | 'signin' | 'link' | 'onboarding' | 'dashboard' | 'error';
+// Flow:
+//   landing → "Start the quiz" → quiz → result → "Set up my plan"
+//     (if not signed in: sign in, then pick up the quiz where it stopped)
+//   landing → "Log in" → sign in → app (or link / quiz if not yet connected)
+
+type AppStep = 'loading' | 'landing' | 'quiz' | 'signin' | 'link' | 'onboarding' | 'dashboard' | 'error';
+
+const FONT = 'DM Sans, sans-serif';
 
 export default function Home() {
+  // Render only a neutral screen until mounted, so server and first client render match
+  const [mounted, setMounted] = useState(false);
   const [step, setStep] = useState<AppStep>('loading');
   const [email, setEmail] = useState<string | null>(null);
 
   const resolve = useCallback(async () => {
     setStep('loading');
     const { data } = await supabase.auth.getSession();
-    if (!data?.session) { setStep('signin'); return; }
+    if (!data?.session) { setStep('landing'); return; }
+
     let acct: any;
     try { acct = await fetchAccount(); } catch { setStep('error'); return; }
-    if (!acct.signedIn) { setStep('signin'); return; }
+    if (!acct.signedIn) { setStep('landing'); return; }
     setEmail(acct.email || data.session.user?.email || null);
 
     if (acct.linked) {
@@ -36,7 +41,13 @@ export default function Home() {
       setStep(acct.user?.archetype_key || useStore.getState().archetypeKey ? 'dashboard' : 'onboarding');
       return;
     }
-    // Not connected yet — this device may already know their access code
+
+    // Signed in after finishing the quiz: carry on with setup
+    try {
+      if (localStorage.getItem('well-pending-setup')) { setStep('onboarding'); return; }
+    } catch {}
+
+    // This device may already know their access code
     const local = useStore.getState();
     if (local.userId && local.accessCode) {
       try {
@@ -50,25 +61,20 @@ export default function Home() {
   }, []);
 
   useEffect(() => {
+    setMounted(true);
     resolve();
     const { data: sub } = supabase.auth.onAuthStateChange((event) => {
-      if (event === 'SIGNED_OUT') setStep('signin');
+      if (event === 'SIGNED_OUT') setStep('landing');
     });
     return () => { sub?.subscription?.unsubscribe(); };
   }, [resolve]);
 
-  if (step === 'loading') {
+  if (!mounted || step === 'loading') {
     return (
       <div style={{ minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center', background: '#f7f3ed' }}>
         <div style={{ textAlign: 'center' }}>
           <div style={{ fontSize: 48, marginBottom: 16 }}>🌱</div>
-          <p style={{ fontSize: 14, color: '#888', fontFamily: 'DM Sans, sans-serif' }}>Loading...</p>
-          {/* Visible before the app starts, so Google and search engines can see what WELL is */}
-          <p style={{ maxWidth: 360, margin: '28px auto 0', fontSize: 12, color: '#999', lineHeight: 1.6, fontFamily: 'DM Sans, sans-serif' }}>
-            WELL helps you build steady daily habits across six pillars: sleep, movement, nourishment, hydration,
-            mindfulness and connection, with an optional Google Calendar connection to find time for them.
-            <br /><a href="/privacy" style={{ color: '#5a7a5a' }}>Privacy policy</a> · JBEA Studios
-          </p>
+          <p style={{ fontSize: 14, color: '#888', fontFamily: FONT }}>Loading...</p>
         </div>
       </div>
     );
@@ -76,7 +82,7 @@ export default function Home() {
 
   if (step === 'error') {
     return (
-      <div style={{ minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center', background: '#f7f3ed', fontFamily: 'DM Sans, sans-serif', padding: 20 }}>
+      <div style={{ minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center', background: '#f7f3ed', fontFamily: FONT, padding: 20 }}>
         <div style={{ textAlign: 'center', maxWidth: 320 }}>
           <div style={{ fontSize: 40, marginBottom: 12 }}>📡</div>
           <p style={{ fontSize: 14, color: '#666', lineHeight: 1.6 }}>Couldn’t reach WELL. Check your connection and try again.</p>
@@ -84,6 +90,14 @@ export default function Home() {
         </div>
       </div>
     );
+  }
+
+  if (step === 'landing') {
+    return <Landing onQuiz={() => setStep('quiz')} onLogin={() => setStep('signin')} />;
+  }
+
+  if (step === 'quiz') {
+    return <Onboarding onComplete={() => setStep('dashboard')} onNeedSignIn={() => setStep('signin')} />;
   }
 
   if (step === 'signin') {
@@ -102,7 +116,7 @@ export default function Home() {
   }
 
   if (step === 'onboarding') {
-    return <Onboarding onComplete={() => setStep('dashboard')} />;
+    return <Onboarding onComplete={() => setStep('dashboard')} onNeedSignIn={() => setStep('signin')} />;
   }
 
   return (
@@ -110,5 +124,24 @@ export default function Home() {
       <OneSignalProvider />
       <Dashboard />
     </>
+  );
+}
+
+function Landing({ onQuiz, onLogin }: { onQuiz: () => void; onLogin: () => void }) {
+  const btn = { width: '100%', padding: 16, borderRadius: 14, fontSize: 16, fontWeight: 700, cursor: 'pointer', fontFamily: FONT } as const;
+  return (
+    <div style={{ minHeight: '100vh', background: '#f7f3ed', fontFamily: FONT, color: '#1f2a1f', display: 'flex', justifyContent: 'center' }}>
+      <div style={{ width: '100%', maxWidth: 480, padding: '56px 22px', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', gap: 18 }}>
+        <div style={{ fontFamily: 'Instrument Serif, serif', fontSize: 28 }}>WELL</div>
+        <h1 style={{ fontFamily: 'Instrument Serif, serif', fontWeight: 400, fontSize: 40, lineHeight: 1.08, margin: 0 }}>
+          Find your wellness style, <em style={{ color: '#3f6f3f' }}>fitted to your real life</em>
+        </h1>
+        <p style={{ fontSize: 15.5, lineHeight: 1.65, color: '#4a4a42', margin: 0 }}>
+          Six pillars, a plan that fits your week, and habits that stick. Start with a short quiz.
+        </p>
+        <button onClick={onQuiz} style={{ ...btn, border: 'none', background: '#2d5a2d', color: 'white' }}>Start the quiz</button>
+        <button onClick={onLogin} style={{ ...btn, border: '1.5px solid #cfc7b9', background: 'white', color: '#2d5a2d' }}>Already a member? Log in</button>
+      </div>
+    </div>
   );
 }
