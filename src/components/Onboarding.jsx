@@ -119,9 +119,9 @@ export default function Onboarding({ onComplete }) {
 
         <h2 style={{ fontFamily: 'Instrument Serif, serif', fontWeight: 400, fontSize: 26, margin: '8px 0 0' }}>Enter your access code</h2>
         <p style={{ fontSize: 13.5, color: '#666', lineHeight: 1.5, margin: 0 }}>
-          It's in your purchase email, starting bloom-spring-.
+          It's in your purchase email, starting well-acess-.
         </p>
-        <input value={accessCode} onChange={(e) => setAccessCode(e.target.value)} autoCapitalize="none" placeholder="bloom-spring-.." style={input} />
+        <input value={accessCode} onChange={(e) => setAccessCode(e.target.value)} autoCapitalize="none" placeholder="well-access-.." style={input} />
 
         <label style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 13, fontWeight: 600 }}>What should we call you?
           <input value={name} onChange={(e) => setName(e.target.value)} autoComplete="given-name" style={input} />
