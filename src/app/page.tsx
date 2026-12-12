@@ -93,11 +93,7 @@ export default function Home() {
   }
 
   if (step === 'landing') {
-    return <Landing onQuiz={() => setStep('quiz')} onLogin={() => setStep('signin')} />;
-  }
-
-  if (step === 'quiz') {
-    return <Onboarding onComplete={() => setStep('dashboard')} onNeedSignIn={() => setStep('signin')} />;
+    return <Landing onLogin={() => setStep('signin')} />;
   }
 
   if (step === 'signin') {
@@ -116,7 +112,7 @@ export default function Home() {
   }
 
   if (step === 'onboarding') {
-    return <Onboarding onComplete={() => setStep('dashboard')} onNeedSignIn={() => setStep('signin')} />;
+    return <Onboarding onComplete={() => setStep('dashboard')} />;
   }
 
   return (
@@ -127,7 +123,7 @@ export default function Home() {
   );
 }
 
-function Landing({ onQuiz, onLogin }: { onQuiz: () => void; onLogin: () => void }) {
+function Landing({onLogin }: { onLogin: () => void }) {
   const btn = { width: '100%', padding: 16, borderRadius: 14, fontSize: 16, fontWeight: 700, cursor: 'pointer', fontFamily: FONT } as const;
   return (
     <div style={{ minHeight: '100vh', background: '#f7f3ed', fontFamily: FONT, color: '#1f2a1f', display: 'flex', justifyContent: 'center' }}>
@@ -139,7 +135,7 @@ function Landing({ onQuiz, onLogin }: { onQuiz: () => void; onLogin: () => void 
         <p style={{ fontSize: 15.5, lineHeight: 1.65, color: '#4a4a42', margin: 0 }}>
           Six pillars, a plan that fits your week, and habits that stick. Start with a short quiz.
         </p>
-        <button onClick={onQuiz} style={{ ...btn, border: 'none', background: '#2d5a2d', color: 'white' }}>Start the quiz</button>
+        <a href="/quiz" style={{ ...btn, border: 'none', background: '#2d5a2d', color: 'white', textAlign: 'center', textDecoration: 'none', display: 'block' }}>Start the quiz</a>
         <button onClick={onLogin} style={{ ...btn, border: '1.5px solid #cfc7b9', background: 'white', color: '#2d5a2d' }}>Already a member? Log in</button>
       </div>
     </div>
