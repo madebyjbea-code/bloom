@@ -41,7 +41,10 @@ export default function Home() {
       setStep(acct.user?.archetype_key || useStore.getState().archetypeKey ? 'dashboard' : 'onboarding');
       return;
     }
-
+    if (typeof window !== 'undefined' && sessionStorage.getItem('well-redeem')) {
+      setStep('onboarding');
+      return;
+    }
     // Signed in after finishing the quiz: carry on with setup
     try {
       if (localStorage.getItem('well-pending-setup')) { setStep('onboarding'); return; }

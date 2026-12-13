@@ -1,17 +1,21 @@
 // src/app/api/account/route.ts
-//
-// Connects a sign-in (Supabase Auth) to the member's WELL account (public.users).
-//
-//   GET                         → { linked, user?, stats?, isAdmin, email }
-//   POST { action:'link',   accessCode }  → existing beta member: attach this
-//                                           sign-in to the account that owns the code
-//   POST { action:'create', accessCode, name, ...quiz result } → new member
-//
-// Runs with the service key, so it always checks the caller's sign-in first.
 import { NextRequest, NextResponse } from 'next/server';
 import { adminClient, getAppUser } from '../../../lib/serverAuth';
 
 export const dynamic = 'force-dynamic';
+
+const normEmail = (s: unknown) => String(s || '').trim().toLowerCase();
+const likeEscape = (s: string) => s.replace(/[\\%_]/g, (c) => `\\${c}`);
+
+async function findCode(code: string) {
+  const admin = adminClient();
+  const { data } = await admin
+    .from('access_codes')
+    .select('code, redeemed, redeemed_by, email')
+    .ilike('code', likeEscape(code))
+    .limit(1);
+  return data?.[0] || null;
+}
 
 async function loadAccount(userId: string) {
   const admin = adminClient();
@@ -20,7 +24,6 @@ async function loadAccount(userId: string) {
     admin.from('user_stats').select('*').eq('user_id', userId).maybeSingle(),
   ]);
   if (user) {
-    // Never send secrets back to the browser
     delete (user as any).google_calendar_token;
     delete (user as any).google_calendar_refresh_token;
   }
@@ -36,48 +39,82 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
-  const me = await getAppUser(req);
-  if (!me) return NextResponse.json({ error: 'Not signed in' }, { status: 401 });
   const body = await req.json().catch(() => ({}));
   const admin = adminClient();
   const code = String(body.accessCode || '').trim().toLowerCase();
-  // Codes may be stored in capitals (Shopify/Make). Match case-insensitively,
-  // escaping % and _ so they're treated as plain characters.
-  const codeLike = code.replace(/[\\%_]/g, (c) => `\\${c}`);
-  async function findCode() {
-    const { data } = await admin.from('access_codes').select('code, redeemed, redeemed_by').ilike('code', codeLike).limit(1);
-    return data?.[0] || null;
+
+  // ── New buyer: order email + code → sign-in session. No email is sent. ──
+  if (body.action === 'redeem') {
+    const email = normEmail(body.email);
+    if (!code || !email) {
+      return NextResponse.json({ error: 'Enter the email you bought with and your access code.' }, { status: 400 });
+    }
+    const found = await findCode(code);
+    if (!found) {
+      return NextResponse.json({ error: 'We couldn’t find that access code. Check your purchase email.' }, { status: 404 });
+    }
+    if (found.redeemed) {
+      return NextResponse.json({ error: 'This code is already connected to an account. If it’s yours, choose “Email me a code” instead.' }, { status: 409 });
+    }
+    if (!found.email) {
+      return NextResponse.json({ error: 'This code isn’t ready for sign-in yet. Please contact support.' }, { status: 409 });
+    }
+    if (normEmail(found.email) !== email) {
+      return NextResponse.json({ error: 'That email doesn’t match the one you bought with. Use the email from your order.' }, { status: 403 });
+    }
+
+    // Make sure a sign-in account exists for this email (fails harmlessly if it already does)
+    await admin.auth.admin.createUser({ email, email_confirm: true }).catch(() => {});
+    const { data: link, error: linkErr } = await admin.auth.admin.generateLink({ type: 'magiclink', email });
+    if (linkErr || !link?.properties?.hashed_token) {
+      console.error('[account/redeem] generateLink', linkErr);
+      return NextResponse.json({ error: 'Could not sign you in. Please try again.' }, { status: 500 });
+    }
+
+    // The quiz they took before buying, so setup needs no local data
+    let quiz: any = null;
+    try {
+      const { data: lead } = await admin.from('quiz_leads').select('result').eq('email', email)
+        .order('created_at', { ascending: false }).limit(1).maybeSingle();
+      quiz = lead?.result || null;
+    } catch {}
+
+    return NextResponse.json({ token_hash: link.properties.hashed_token, email, quiz });
   }
 
-  // ── Is this code valid and unused? (new members, mid-quiz) ───────────────
+  // Everything below needs a signed-in session
+  const me = await getAppUser(req);
+  if (!me) return NextResponse.json({ error: 'Not signed in' }, { status: 401 });
+
   if (body.action === 'check') {
     if (!code) return NextResponse.json({ valid: false });
-    const found = await findCode();
+    const found = await findCode(code);
     return NextResponse.json({ valid: !!found && !found.redeemed, used: !!found?.redeemed });
   }
 
-  // ── Existing member: attach this sign-in to their account ────────────────
   if (body.action === 'link') {
     if (me.userId) {
       const acc = await loadAccount(me.userId);
       return NextResponse.json({ linked: true, ...acc, isAdmin: me.isAdmin });
     }
     if (!code) return NextResponse.json({ error: 'Enter your access code' }, { status: 400 });
-    // Case-insensitive, so codes typed or stored in capitals still match
-    const { data: rows, error: findErr } = await admin.from('users').select('id, auth_id').ilike('access_code', code)
+    const { data: rows, error: findErr } = await admin.from('users').select('id, auth_id')
+      .ilike('access_code', likeEscape(code))
       .order('created_at', { ascending: false }).limit(1);
     if (findErr) {
-      // Usually means sql/2026-11-19_accounts_step1.sql hasn't been run yet (no auth_id column)
       console.error('[account/link]', findErr);
       return NextResponse.json({ error: 'WELL is being updated. Please try again in a few minutes.', detail: findErr.message }, { status: 500 });
     }
     const row = rows?.[0];
     if (!row) {
-      const found = await findCode();
-      const unused = found && !found.redeemed;
-      return NextResponse.json({ error: unused
-        ? 'This code hasn’t been used to set up an account yet. Tap “I’m new: start the quiz” to set up your program with it.'
-        : 'No account found with that code. Check your purchase email.' }, { status: 404 });
+      const found = await findCode(code);
+      const unused = !!found && !found.redeemed;
+      return NextResponse.json({
+        error: unused
+          ? 'This code is valid. Let’s set up your plan.'
+          : 'No account found with that code. Check your purchase email.',
+        unused,
+      }, { status: 404 });
     }
     if (row.auth_id && row.auth_id !== me.authId) {
       return NextResponse.json({ error: 'That account is already connected to a different email. Sign in with that email, or contact support.' }, { status: 409 });
@@ -88,7 +125,6 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ linked: true, ...acc, isAdmin: false });
   }
 
-  // ── New member: create their account ─────────────────────────────────────
   if (body.action === 'create') {
     if (me.userId) {
       const acc = await loadAccount(me.userId);
@@ -98,18 +134,19 @@ export async function POST(req: NextRequest) {
     if (!name) return NextResponse.json({ error: 'Please enter your name.' }, { status: 400 });
     if (!code) return NextResponse.json({ error: 'Please enter your access code.' }, { status: 400 });
 
-    const found = await findCode();
+    const found = await findCode(code);
     if (!found) {
-      return NextResponse.json({ error: 'We couldn’t find that access code. Check it against your purchase email (letters and numbers only, no spaces).' }, { status: 400 });
+      return NextResponse.json({ error: 'We couldn’t find that access code. Check it against your purchase email.' }, { status: 400 });
     }
     if (found.redeemed) {
-      return NextResponse.json({ error: 'This code is already connected to a WELL account, and each code works once. If it’s yours, sign in with the email you first used and choose “I already have an account”.' }, { status: 409 });
+      return NextResponse.json({ error: 'This code is already connected to a WELL account. If it’s yours, sign in with the email you first used.' }, { status: 409 });
+    }
+    if (found.email && normEmail(me.email) !== normEmail(found.email)) {
+      return NextResponse.json({ error: 'That email doesn’t match the one you bought with.' }, { status: 403 });
     }
 
     const str = (v: unknown, max = 60) => (typeof v === 'string' ? v.slice(0, max) : null);
 
-    // New quiz result (v2). If they took the public quiz with this email and
-    // didn't take it again in the app, use that result.
     let quiz: any = body.quiz && typeof body.quiz === 'object' ? body.quiz : null;
     if (!quiz && me.email) {
       try {
@@ -134,9 +171,9 @@ export async function POST(req: NextRequest) {
       email: me.email,
       access_code: code,
       name,
-      avatar_type: str(body.avatarType) || 'pet',
-      avatar_name: str(body.avatarName),
-      avatar_emoji: str(body.avatarEmoji, 8) || '🦔',
+      avatar_type: 'mini-me',
+      avatar_name: null,
+      avatar_emoji: str(body.avatarEmoji, 8) || '🧑‍🌿',
       chronotype: str(body.chronotype),
       lifestyle_level: str(body.lifestyleLevel),
       archetype_key: str(body.archetypeKey),
@@ -147,7 +184,6 @@ export async function POST(req: NextRequest) {
     };
     let { data: user, error } = await admin.from('users').insert({ ...baseRow, ...quizCols }).select('id').single();
     if (error && quiz) {
-      // Quiz columns not added yet (sql/2026-11-25_quiz.sql) — save the account without them
       console.warn('[account/create] saving without quiz columns:', error.message);
       ({ data: user, error } = await admin.from('users').insert(baseRow).select('id').single());
     }
