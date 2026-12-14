@@ -18,7 +18,6 @@ export default function PublicQuiz() {
   async function onDone(out: any) {
     setError('');
     const r = computeResult(out.answers, {});
-    console.log(out.answers.pillars, r.focus);
     setDone(out);
     // Keep it on this device, so the app can pick it up after purchase
     try { localStorage.setItem('well-quiz', JSON.stringify({ answers: out.answers, at: Date.now() })); } catch {}

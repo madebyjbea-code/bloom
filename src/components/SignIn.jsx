@@ -139,6 +139,8 @@ export default function SignIn({ onSignedIn, existingMember = false }) {
         <div style={{ marginTop: 10 }}>
           <a href="/privacy" style={{ color: '#5a7a5a', fontWeight: 600 }}>Privacy policy</a>
           <span style={{ color: '#ccc' }}> · </span>
+          <a href="/terms" style={{ color: '#5a7a5a', fontWeight: 600 }}>Terms</a>
+          <span style={{ color: '#ccc' }}> · </span>
           <a href="/quiz" style={{ color: '#5a7a5a', fontWeight: 600 }}>Take the free quiz</a>
           <span style={{ color: '#ccc' }}> · </span>
           <span>JBEA Studios, Netherlands</span>

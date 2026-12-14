@@ -187,6 +187,7 @@ export default function PrivacyPage() {
       <p style={S.p}>If we change this policy in a way that matters, we'll tell you in the app before it applies. The date at the top always shows the latest version.</p>
 
       <div style={{ textAlign: 'center', marginTop: 50, paddingTop: 20, borderTop: '1px solid #e8e4de' }}>
+        <a href="/terms" style={{ color: '#8aad8a', textDecoration: 'none', fontSize: 14, fontWeight: 600, marginRight: 18 }}>Terms of Service</a>
         <a href="/" style={{ color: '#8aad8a', textDecoration: 'none', fontSize: 14, fontWeight: 600 }}>← Back to WELL</a>
       </div>
     </main>

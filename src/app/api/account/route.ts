@@ -1,6 +1,7 @@
 // src/app/api/account/route.ts
 import { NextRequest, NextResponse } from 'next/server';
 import { adminClient, getAppUser } from '../../../lib/serverAuth';
+import { ensureFoundingMembership } from '../../../lib/membership';
 
 export const dynamic = 'force-dynamic';
 
@@ -35,6 +36,8 @@ export async function GET(req: NextRequest) {
   if (!me) return NextResponse.json({ error: 'Not signed in' }, { status: 401 });
   if (!me.userId) return NextResponse.json({ linked: false, email: me.email, isAdmin: false });
   const { user, stats } = await loadAccount(me.userId);
+  // Existing members get their founding membership on their next visit
+  if (user) await ensureFoundingMembership(me.userId, (user as any).access_code);
   return NextResponse.json({ linked: true, user, stats, isAdmin: me.isAdmin, email: me.email });
 }
 
@@ -121,6 +124,7 @@ export async function POST(req: NextRequest) {
     }
     const { error } = await admin.from('users').update({ auth_id: me.authId, email: me.email }).eq('id', row.id);
     if (error) return NextResponse.json({ error: 'Could not link your account' }, { status: 500 });
+    await ensureFoundingMembership(row.id, code);
     const acc = await loadAccount(row.id);
     return NextResponse.json({ linked: true, ...acc, isAdmin: false });
   }
@@ -192,6 +196,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Could not create your account. Please try again.' }, { status: 500 });
     }
     await admin.from('access_codes').update({ redeemed: true, redeemed_by: user.id }).eq('code', found.code);
+    await ensureFoundingMembership(user.id, found.code);
     const acc = await loadAccount(user.id);
     return NextResponse.json({ linked: true, ...acc, isAdmin: false });
   }
