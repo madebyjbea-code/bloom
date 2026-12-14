@@ -4,7 +4,7 @@
 // question draft v1" doc. Used by the in-app onboarding, "Retake the quiz"
 // and the public /quiz page.
 
-import { GOAL_TEMPLATES } from './pillarGoals';
+import { GOAL_TEMPLATES, defaultSteps } from './pillarGoals';
 import { PILLARS, PILLAR_ORDER, pillarForHabit } from './habitPillars';
 
 export const QUIZ_VERSION = 2;
@@ -251,7 +251,7 @@ export function starterGoals(r) {
     if (!t) return null;
     // Smaller start when time is short or they tend to take on too much
     const target = r.smaller || r.life.time === 'u15' ? Math.max(1, Math.min(t.target, 3)) : t.target;
-    return { pillar: p, name: t.name, description: t.description, steps: t.steps, target };
+    return { pillar: p, name: t.name, description: t.description, steps: defaultSteps(t, r.style), target };
   }).filter(Boolean);
 }
 

@@ -9,7 +9,10 @@
 //   kind 'check'  → normal checkbox
 //   kind 'weekly' → logs toward a weekly target (sub says "2 of 3 this week")
 //   kind 'pick'   → needs a weekly target first; onPick(n) sets it
+//   onRelease()   → moves it to Saved for later (no confirm; it's one tap to bring back)
+// saved: [{ key, name, emoji, onRestore }] released steps, behind a small toggle
 
+import { useState } from 'react';
 import { PILLARS, PILLAR_ORDER } from '../lib/habitPillars';
 import { GOAL_REWARD_COINS, goalPillar, goalSteps } from '../lib/pillarGoals';
 import { usePillarGoals } from '../lib/usePillarGoals';
@@ -23,10 +26,19 @@ function Box({ on }) {
   );
 }
 
-function Row({ on, title, sub, onClick, emoji }) {
+function ReleaseButton({ onRelease, name }) {
+  if (!onRelease) return null;
   return (
+    <button onClick={onRelease} title="Save for later" aria-label={`Save ${name} for later`}
+      style={{ width: 36, minHeight: 36, borderRadius: 10, border: 'none', background: 'transparent', color: '#b0a898', fontSize: 13, cursor: 'pointer', flexShrink: 0, fontFamily: FONT }}>✕</button>
+  );
+}
+
+function Row({ on, title, sub, onClick, emoji, onRelease }) {
+  return (
+    <div style={{ display: 'flex', alignItems: 'center', gap: 4, background: on ? '#f3f8f3' : '#faf7f2', borderRadius: 12 }}>
     <button onClick={onClick} aria-pressed={on}
-      style={{ display: 'flex', alignItems: 'center', gap: 10, width: '100%', background: on ? '#f3f8f3' : '#faf7f2', border: 'none', borderRadius: 12, padding: '10px 12px', minHeight: 44, cursor: 'pointer', textAlign: 'left', fontFamily: FONT, color: '#1f2a1f' }}>
+      style={{ display: 'flex', alignItems: 'center', gap: 10, flex: 1, minWidth: 0, background: 'transparent', border: 'none', borderRadius: 12, padding: '10px 12px', minHeight: 44, cursor: 'pointer', textAlign: 'left', fontFamily: FONT, color: '#1f2a1f' }}>
       <Box on={on} />
       {emoji && <span style={{ fontSize: 16 }} aria-hidden="true">{emoji}</span>}
       <span style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column' }}>
@@ -34,10 +46,13 @@ function Row({ on, title, sub, onClick, emoji }) {
         {sub && <span style={{ fontSize: 11.5, color: '#8a8a80' }}>{sub}</span>}
       </span>
     </button>
+    <ReleaseButton onRelease={onRelease} name={title} />
+    </div>
   );
 }
 
-export default function TodaySteps({ userId, toast, onReward, planSteps = [], headerExtra = null, weekLabel = '', onOpenGoals }) {
+export default function TodaySteps({ userId, toast, onReward, planSteps = [], saved = [], headerExtra = null, weekLabel = '', onOpenGoals }) {
+  const [showSaved, setShowSaved] = useState(false);
   const { goals, loading, celebrate, tick, isStepDone } = usePillarGoals(userId, { toast, onReward });
 
   // Group everything by pillar
@@ -100,7 +115,10 @@ export default function TodaySteps({ userId, toast, onReward, planSteps = [], he
               if (s.kind === 'pick') {
                 return (
                   <div key={s.key} style={{ background: '#fdf8f3', border: '1.5px dashed #c4a882', borderRadius: 12, padding: '10px 12px', display: 'flex', flexDirection: 'column', gap: 8 }}>
-                    <span style={{ fontSize: 13.5, fontWeight: 600, color: '#7a6040' }}>{s.emoji} {s.name}</span>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                      <span style={{ flex: 1, fontSize: 13.5, fontWeight: 600, color: '#7a6040' }}>{s.emoji} {s.name}</span>
+                      <ReleaseButton onRelease={s.onRelease} name={s.name} />
+                    </div>
                     <span style={{ fontSize: 11.5, color: '#a08860' }}>{s.sub}</span>
                     <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
                       {[1, 2, 3, 4, 5, 7].map((n) => (
@@ -110,11 +128,30 @@ export default function TodaySteps({ userId, toast, onReward, planSteps = [], he
                   </div>
                 );
               }
-              return <Row key={s.key} on={s.done} emoji={s.emoji} title={s.name} sub={s.sub} onClick={s.onTap} />;
+              return <Row key={s.key} on={s.done} emoji={s.emoji} title={s.name} sub={s.sub} onClick={s.onTap} onRelease={s.onRelease} />;
             })}
           </section>
         );
       })}
+
+      {saved.length > 0 && (
+        <div>
+          <button onClick={() => setShowSaved((v) => !v)} aria-expanded={showSaved}
+            style={{ background: 'none', border: 'none', padding: '6px 0', fontSize: 12, fontWeight: 600, color: '#8a7a5a', cursor: 'pointer', fontFamily: FONT }}>
+            Saved for later ({saved.length}) {showSaved ? '▴' : '▾'}
+          </button>
+          {showSaved && (
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
+              {saved.map((x) => (
+                <button key={x.key} onClick={x.onRestore}
+                  style={{ display: 'flex', alignItems: 'center', gap: 5, padding: '6px 12px', minHeight: 32, background: 'white', border: '1px solid #e8d9c4', borderRadius: 99, fontSize: 12, color: '#666', cursor: 'pointer', fontFamily: FONT }}>
+                  {x.emoji} {x.name} <span style={{ color: '#5a8a5a', fontWeight: 700 }}>+ bring back</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       {total > 0 && (
         <div style={{ padding: '11px 14px', background: '#f7f3ed', borderRadius: 12 }}>

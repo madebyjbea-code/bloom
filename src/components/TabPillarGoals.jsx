@@ -8,7 +8,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { getWeekStart } from '../lib/goalsTasks';
 import { usePillarGoals } from '../lib/usePillarGoals';
 import { PILLARS, PILLAR_ORDER } from '../lib/habitPillars';
-import { GOAL_TEMPLATES, GOAL_REWARD_COINS, goalPillar, goalSteps, weekMinimumFlags } from '../lib/pillarGoals';
+import { GOAL_REWARD_COINS, goalPillar, goalSteps, weekMinimumFlags, rankTemplates, defaultSteps } from '../lib/pillarGoals';
 import { getMinimums } from '../lib/pillars';
 
 const FONT = 'DM Sans, sans-serif';
@@ -43,20 +43,24 @@ function MinimumDots({ flags, p }) {
 }
 
 // ── Add a goal ──────────────────────────────────────────────────────────────
-function AddGoalSheet({ initialPillar, onClose, onAdd }) {
+// Templates are ranked for the member's quiz style and chronotype; the first
+// is "Suggested for you". Each goal's baby steps are picked from general
+// ideas for how to build it (plus any of their own).
+function AddGoalSheet({ initialPillar, onClose, onAdd, profile = {} }) {
+  const first = rankTemplates(initialPillar || 'movement', profile)[0];
   const [pillar, setPillar] = useState(initialPillar || 'movement');
   const [openIdx, setOpenIdx] = useState(0);
-  const [target, setTarget] = useState(GOAL_TEMPLATES[initialPillar || 'movement']?.[0]?.target || 3);
-  const [steps, setSteps] = useState(GOAL_TEMPLATES[initialPillar || 'movement']?.[0]?.steps || []);
+  const [target, setTarget] = useState(first?.target || 3);
+  const [steps, setSteps] = useState(first ? defaultSteps(first, profile.style) : []);
   const [own, setOwn] = useState(false);
   const [ownName, setOwnName] = useState('');
   const [busy, setBusy] = useState(false);
   const mins = getMinimums();
   const P = PILLARS[pillar];
-  const templates = GOAL_TEMPLATES[pillar] || [];
+  const templates = rankTemplates(pillar, profile);
 
-  const pickPillar = (k) => { setPillar(k); setOwn(false); setOpenIdx(0); const t = GOAL_TEMPLATES[k]?.[0]; setTarget(t?.target || 3); setSteps(t?.steps || []); };
-  const openTemplate = (i) => { setOwn(false); setOpenIdx(i); setTarget(templates[i].target); setSteps(templates[i].steps); };
+  const pickPillar = (k) => { setPillar(k); setOwn(false); setOpenIdx(0); const t = rankTemplates(k, profile)[0]; setTarget(t?.target || 3); setSteps(t ? defaultSteps(t, profile.style) : []); };
+  const openTemplate = (i) => { setOwn(false); setOpenIdx(i); setTarget(templates[i].target); setSteps(defaultSteps(templates[i], profile.style)); };
   const openOwn = () => { setOwn(true); setOpenIdx(-1); setTarget(3); setSteps(['']); };
 
   async function add() {
@@ -79,17 +83,33 @@ function AddGoalSheet({ initialPillar, onClose, onAdd }) {
       </div>
     </div>
   );
+  const ideas = own ? [] : (templates[openIdx]?.ideas || []).map((i) => i.t);
+  const ownSteps = steps.map((x, i) => ({ x, i })).filter(({ x }) => !ideas.includes(x));
+  const toggleIdea = (t) => setSteps(steps.includes(t) ? steps.filter((x) => x !== t) : [...steps, t]);
   const StepEditor = () => (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-      <span style={{ fontSize: 12, fontWeight: 700, color: '#5f5f57' }}>Habits for this goal (you can edit these)</span>
-      {steps.map((s, i) => (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+      <span style={{ fontSize: 12, fontWeight: 700, color: '#5f5f57' }}>{own ? 'Your baby steps' : 'How do you want to build it? Pick your baby steps'}</span>
+      {ideas.length > 0 && (
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+          {ideas.map((t) => {
+            const on = steps.includes(t);
+            return (
+              <button key={t} onClick={() => toggleIdea(t)} aria-pressed={on}
+                style={{ padding: '8px 12px', minHeight: 36, borderRadius: 99, fontSize: 13, fontWeight: 600, cursor: 'pointer', fontFamily: FONT, textAlign: 'left', border: `1.5px solid ${on ? P.bar : '#e3ddd2'}`, background: on ? P.bg : 'white', color: on ? P.color : '#4a4a42' }}>
+                {on ? '✓ ' : ''}{t}
+              </button>
+            );
+          })}
+        </div>
+      )}
+      {ownSteps.map(({ x, i }) => (
         <div key={i} style={{ display: 'flex', gap: 6 }}>
-          <input value={s} onChange={(e) => setSteps(steps.map((x, j) => (j === i ? e.target.value : x)))} placeholder="e.g. Push-up ladder, 15 min"
+          <input value={x} onChange={(e) => setSteps(steps.map((y, j) => (j === i ? e.target.value : y)))} placeholder="e.g. Lay out my gym bag"
             style={{ flex: 1, minWidth: 0, padding: '9px 12px', borderRadius: 10, border: '1.5px solid #e8e2d7', background: '#faf7f2', fontSize: 13.5, fontFamily: FONT }} />
-          {steps.length > 1 && <button aria-label="Remove habit" onClick={() => setSteps(steps.filter((_, j) => j !== i))} style={{ width: 36, borderRadius: 10, border: '1px solid #e8e2d7', background: 'white', color: '#a85a5a', cursor: 'pointer' }}>✕</button>}
+          <button aria-label="Remove step" onClick={() => setSteps(steps.filter((_, j) => j !== i))} style={{ width: 36, borderRadius: 10, border: '1px solid #e8e2d7', background: 'white', color: '#a85a5a', cursor: 'pointer' }}>✕</button>
         </div>
       ))}
-      {steps.length < 4 && <button onClick={() => setSteps([...steps, ''])} style={{ alignSelf: 'flex-start', background: 'none', border: 'none', color: '#2d5a2d', fontSize: 13, fontWeight: 600, cursor: 'pointer', padding: '4px 0', fontFamily: FONT }}>＋ Add a habit</button>}
+      {steps.length < 6 && <button onClick={() => setSteps([...steps, ''])} style={{ alignSelf: 'flex-start', background: 'none', border: 'none', color: '#2d5a2d', fontSize: 13, fontWeight: 600, cursor: 'pointer', padding: '4px 0', fontFamily: FONT }}>＋ Add my own step</button>}
     </div>
   );
 
@@ -110,12 +130,12 @@ function AddGoalSheet({ initialPillar, onClose, onAdd }) {
           <strong>Your minimum stays the same:</strong> {MIN_TEXT(pillar, mins).toLowerCase()}. A goal is something extra you want to work towards.
         </div>
 
-        <div style={{ fontSize: 12, fontWeight: 700, letterSpacing: 1, textTransform: 'uppercase', color: '#4f6b4f' }}>Suggested for you</div>
+        <div style={{ fontSize: 12, fontWeight: 700, letterSpacing: 1, textTransform: 'uppercase', color: '#4f6b4f' }}>Goal ideas</div>
         {templates.map((t, i) => (openIdx === i ? (
           <div key={t.name} style={{ background: 'white', border: '2px solid #2d5a2d', borderRadius: 20, padding: 16, display: 'flex', flexDirection: 'column', gap: 12 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, alignItems: 'flex-start' }}>
               <span style={{ fontSize: 17, fontWeight: 700, lineHeight: 1.25 }}>{t.name}</span>
-              {t.fit !== 'Any' && <span style={{ fontSize: 11.5, fontWeight: 700, color: '#2d5a2d', background: '#eef5ee', borderRadius: 99, padding: '4px 9px', whiteSpace: 'nowrap' }}>Fits a {t.fit} week</span>}
+              {i === 0 && profile.style ? <span style={{ fontSize: 11.5, fontWeight: 700, color: 'white', background: '#2d5a2d', borderRadius: 99, padding: '4px 9px', whiteSpace: 'nowrap' }}>Suggested for you</span> : t.fit !== 'Any' && <span style={{ fontSize: 11.5, fontWeight: 700, color: '#2d5a2d', background: '#eef5ee', borderRadius: 99, padding: '4px 9px', whiteSpace: 'nowrap' }}>Fits a {t.fit} week</span>}
             </div>
             <p style={{ margin: 0, fontSize: 13.5, lineHeight: 1.55, color: '#4a4a42' }}>{t.description}</p>
             {StepEditor()}
@@ -155,7 +175,7 @@ function AddGoalSheet({ initialPillar, onClose, onAdd }) {
 //   stepCounts      → { [pk]: n }   how many plan steps each pillar has
 //   starterName     → e.g. "Steady Builder plan"
 //   toolbar, footer → nodes from the parent (energy mode, add a step, quit habits…)
-export default function TabPillarGoals({ userId, manualStats = {}, toast = () => {}, onReward, renderSteps, stepCounts = {}, starterName = 'Your plan', toolbar = null, footer = null }) {
+export default function TabPillarGoals({ userId, manualStats = {}, toast = () => {}, onReward, renderSteps, stepCounts = {}, starterName = 'Your plan', toolbar = null, footer = null, profile = {} }) {
   const [filter, setFilter] = useState('all');
   const [adding, setAdding] = useState(null); // pillar key when the sheet is open
   const [openGoal, setOpenGoal] = useState(null);
@@ -245,7 +265,7 @@ export default function TabPillarGoals({ userId, manualStats = {}, toast = () =>
                     <span style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 2 }}>
                       <span style={{ fontSize: 15, fontWeight: 700, lineHeight: 1.3 }}>{g.name}</span>
                       <span style={{ fontSize: 12.5, color: reached ? P.color : '#5f5f57', fontWeight: reached ? 700 : 400 }}>
-                        {reached ? 'Reached this week 🌟' : `${g.weekly_target - done} more this week`}{steps.length ? ` · ${steps.length} habit${steps.length > 1 ? 's' : ''}` : ''}
+                        {reached ? 'Reached this week 🌟' : `${g.weekly_target - done} more this week`}{steps.length ? ` · ${steps.length} baby step${steps.length > 1 ? 's' : ''}` : ''}
                       </span>
                     </span>
                     <span aria-hidden="true" style={{ color: '#aaa', fontSize: 14 }}>{isOpen ? '▴' : '▾'}</span>
@@ -287,7 +307,7 @@ export default function TabPillarGoals({ userId, manualStats = {}, toast = () =>
 
       {!loading && footer}
 
-      {adding && <AddGoalSheet initialPillar={adding} onClose={() => setAdding(null)} onAdd={addGoal} />}
+      {adding && <AddGoalSheet profile={profile} initialPillar={adding} onClose={() => setAdding(null)} onAdd={addGoal} />}
     </div>
   );
 }

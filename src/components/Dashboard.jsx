@@ -768,6 +768,7 @@ function askHow(key, label, icon, then) { setHowFor({ key, label, icon, then });
   // The member's quiz result ("Flex, in a changing season"); older members see
   // their archetype translated until they retake the quiz.
   const [resultLabel, setResultLabel] = useState(null);
+  const [quizStyle, setQuizStyle] = useState(null); // rooted / flex / intuitive, for goal suggestions
   const [retakeOpen, setRetakeOpen] = useState(false);
   const archBase = (archetypeKey && ARCHETYPE_INFO[archetypeKey])
     ? ARCHETYPE_INFO[archetypeKey]
@@ -780,14 +781,14 @@ function askHow(key, label, icon, then) { setHowFor({ key, label, icon, then });
     const updated=[...removedHabits, habitKey];
     setRemovedHabits(updated);
     localStorage.setItem('bloom-removed-habits', JSON.stringify(updated));
-    toast('↩️ Habit removed — add a custom one instead');
+    toast('Saved for later. Bring it back from Saved for later on Home or Goals');
   }
 
   function restoreHabit(habitKey){
     const updated=removedHabits.filter(k=>k!==habitKey);
     setRemovedHabits(updated);
     localStorage.setItem('bloom-removed-habits', JSON.stringify(updated));
-    toast('✅ Habit restored');
+    toast('✅ Back in your plan');
   }
 
   async function releaseHabitFromCard(habitKey, goalId){
@@ -799,22 +800,26 @@ function askHow(key, label, icon, then) { setHowFor({ key, label, icon, then });
     setRemovedHabits(updated);
     localStorage.setItem('bloom-removed-habits', JSON.stringify(updated));
     setLinkedGoalsByHabitKey(prev=>{ const n={...prev}; delete n[habitKey]; return n; });
-    toast("✓ Released — restore it from the removed list whenever you're ready");
+    toast('Saved for later. Bring it back from Saved for later on Home or Goals');
   }
 
   // "Start fresh → empty list": program habits hidden until they pick some again
   const [blankSlate, setBlankSlate] = useState(()=>{ try{ return localStorage.getItem('bloom-blank-slate')==='1'; }catch{ return false; } });
   const [freshOpen, setFreshOpen] = useState(false);
   const baseHabits = blankSlate ? [] : habits.filter(h => !removedHabits.includes(h.key));
+  // Released custom steps wait in Saved for later too
+  const activeCustomHabits = customHabits.filter(h => !removedHabits.includes(h.key));
+  // Everything released from the plan, for the Saved for later list
+  const savedForLater = [...habits, ...customHabits].filter(h => removedHabits.includes(h.key));
   const allHabits = (() => {
-    if (!energyModeSetupDone || !energyMode || !habitsByMode) return [...baseHabits, ...customHabits];
+    if (!energyModeSetupDone || !energyMode || !habitsByMode) return [...baseHabits, ...activeCustomHabits];
     const modeKeys = habitsByMode[energyMode] || [];
     const filtered = baseHabits.filter(h => modeKeys.includes(h.key));
     // Defensive fallback — if the mode's saved habit stack has gone stale
     // (e.g. this week's habits carry different keys than whenever Energy
     // Mode was set up), never silently render zero habits. Show the full
     // base list instead of an empty screen.
-    return (filtered.length > 0 ? filtered : baseHabits).concat(customHabits);
+    return (filtered.length > 0 ? filtered : baseHabits).concat(activeCustomHabits);
   })();
   // Routines in a shape the day planner understands (duration = sum of steps)
   const routineList = Object.entries(ROUTINES).map(([key,r])=>({ key, label:r.label, icon:r.icon, color:r.color, duration:r.steps.reduce((a,st)=>a+st.duration,0) }));
@@ -1101,6 +1106,7 @@ function askHow(key, label, icon, then) { setHowFor({ key, label, icon, then });
         }
         setHabits(planHabits);
         setResultLabel(memberResultLabel(u));
+        setQuizStyle(u.quiz_style||null);
         if((u.current_week||1)!==displayWeek && !inSustainMode) await supabase.from('users').update({current_week:displayWeek}).eq('id',userId);
       }
       const {data:st}=await supabase.from('user_stats').select('*').eq('user_id',userId).single();
@@ -1924,7 +1930,7 @@ function askHow(key, label, icon, then) { setHowFor({ key, label, icon, then });
                   </button>
                 </div>
                 <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',marginTop:6}}>
-                  <button onClick={()=>{ if(window.confirm(`Release "${h.name}" for now? It'll move to your removed list — restore it anytime.`)) releaseHabitFromCard(h.key, linkedGoal.id); }}
+                  <button onClick={()=>{ if(window.confirm(`Release "${h.name}" for now? It moves to Saved for later, and you can bring it back anytime.`)) releaseHabitFromCard(h.key, linkedGoal.id); }}
                     style={{fontSize:10,color:'#ccc',background:'none',border:'none',cursor:'pointer',padding:0,textDecoration:'underline',fontFamily:'DM Sans,sans-serif'}}>
                     Release for now
                   </button>
@@ -1958,7 +1964,7 @@ function askHow(key, label, icon, then) { setHowFor({ key, label, icon, then });
                     <button key={n} onClick={()=>setHabitGoalFrequency(h,n)} style={{fontSize:11,fontWeight:600,padding:'5px 10px',borderRadius:99,border:'1.5px solid #d4af6a',background:'white',color:'#9a7a2a',cursor:'pointer',fontFamily:'DM Sans,sans-serif'}}>{n===7?'Daily':`${n}x`}</button>
                   ))}
                 </div>
-                <button onClick={()=>{ if(window.confirm(`Release "${h.name}" for now? It'll move to your removed list — restore it anytime.`)) releaseHabitFromCard(h.key, null); }}
+                <button onClick={()=>{ if(window.confirm(`Release "${h.name}" for now? It moves to Saved for later, and you can bring it back anytime.`)) releaseHabitFromCard(h.key, null); }}
                   style={{marginTop:8,fontSize:10,color:'#ccc',background:'none',border:'none',cursor:'pointer',padding:0,textDecoration:'underline',fontFamily:'DM Sans,sans-serif'}}>
                   Release for now
                 </button>
@@ -1981,9 +1987,9 @@ function askHow(key, label, icon, then) { setHowFor({ key, label, icon, then });
                   )}
                 </div>
                 <div style={{display:'flex',alignItems:'center',gap:6}}>
-                  {!h.isCustom&&(
-                    <button onClick={e=>{e.stopPropagation();if(window.confirm(`Remove "${h.name}" from your plan? You can restore it anytime.`)) removeHabit(h.key);}}
-                      title="Remove from plan"
+                  {(
+                    <button onClick={e=>{e.stopPropagation();if(window.confirm(`Save "${h.name}" for later? It leaves today's steps, and you can bring it back anytime.`)) removeHabit(h.key);}}
+                      title="Save for later"
                       style={{width:18,height:18,borderRadius:'50%',border:'1px solid #e8e4de',background:'white',cursor:'pointer',fontSize:10,color:'#bbb',display:'flex',alignItems:'center',justifyContent:'center',flexShrink:0,transition:'all 0.2s'}}
                       onMouseOver={e=>{e.currentTarget.style.borderColor='#e07070';e.currentTarget.style.color='#e07070';}}
                       onMouseOut={e=>{e.currentTarget.style.borderColor='#e8e4de';e.currentTarget.style.color='#bbb';}}>✕</button>
@@ -2019,16 +2025,16 @@ function askHow(key, label, icon, then) { setHowFor({ key, label, icon, then });
   );
   const RemovedSteps=()=>(
     <>
-      {removedHabits.length>0&&(
+      {savedForLater.length>0&&(
         <div style={{marginTop:14,padding:'10px 14px',background:'#fdf8f3',border:'1px solid #e8d9c4',borderRadius:12}}>
-          <div style={{fontSize:10,fontWeight:600,textTransform:'uppercase',letterSpacing:1,color:'#c4a882',marginBottom:8}}>Removed from your plan</div>
+          <div style={{fontSize:10,fontWeight:600,textTransform:'uppercase',letterSpacing:1,color:'#c4a882',marginBottom:8}}>Saved for later</div>
           <div style={{display:'flex',flexWrap:'wrap',gap:6}}>
-            {habits.filter(h=>removedHabits.includes(h.key)).map(h=>(
+            {savedForLater.map(h=>(
               <button key={h.key} onClick={()=>restoreHabit(h.key)}
                 style={{display:'flex',alignItems:'center',gap:5,padding:'4px 10px',background:'white',border:'1px solid #e8d9c4',borderRadius:99,fontSize:11,color:'#888',cursor:'pointer',fontFamily:'DM Sans,sans-serif',transition:'all 0.2s'}}
                 onMouseOver={e=>e.currentTarget.style.borderColor='#8aad8a'}
                 onMouseOut={e=>e.currentTarget.style.borderColor='#e8d9c4'}>
-                {h.emoji} {h.name} <span style={{color:'#8aad8a',fontWeight:700}}>+ restore</span>
+                {h.emoji} {h.name} <span style={{color:'#8aad8a',fontWeight:700}}>+ bring back</span>
               </button>
             ))}
           </div>
@@ -2243,14 +2249,14 @@ function askHow(key, label, icon, then) { setHowFor({ key, label, icon, then });
     const linkedGoal = linkedGoalsByHabitKey[h.key];
     if(linkedGoal && linkedGoal.state==='goal'){
       const count = linkedGoalWeekCounts[linkedGoal.id]||0;
-      return { ...base, kind:'weekly', done:goalsLoggedToday.has(linkedGoal.id), sub:`${count} of ${linkedGoal.weekly_target} this week`, onTap:()=>logLinkedGoalProgress(linkedGoal) };
+      return { ...base, kind:'weekly', done:goalsLoggedToday.has(linkedGoal.id), sub:`${count} of ${linkedGoal.weekly_target} this week`, onTap:()=>logLinkedGoalProgress(linkedGoal), onRelease:()=>releaseHabitFromCard(h.key, linkedGoal.id) };
     }
     const isNewHabit = !linkedGoal && !streaks[h.key]?.longest_streak;
     if(!linkedGoal && (isHabitStale(h.key) || isNewHabit)){
-      return { ...base, kind:'pick', sub:isNewHabit ? 'How many days a week?' : 'Slipped a while back. How many days a week to rebuild?', onPick:(n)=>setHabitGoalFrequency(h,n) };
+      return { ...base, kind:'pick', sub:isNewHabit ? 'How many days a week?' : 'Slipped a while back. How many days a week to rebuild?', onPick:(n)=>setHabitGoalFrequency(h,n), onRelease:()=>releaseHabitFromCard(h.key, null) };
     }
     const streak = streaks[h.key]?.current_streak||0;
-    return { ...base, kind:'check', done:done.includes(h.key), sub:[h.isCustom?'Your own step':null, streak?`${streak}d streak`:null, `+${h.coins} 🪙`].filter(Boolean).join(' · '), onTap:()=>toggleHabit(h) };
+    return { ...base, kind:'check', done:done.includes(h.key), sub:[h.isCustom?'Your own step':null, streak?`${streak}d streak`:null, `+${h.coins} 🪙`].filter(Boolean).join(' · '), onTap:()=>toggleHabit(h), onRelease:()=>removeHabit(h.key) };
   });
 
   const TabDashboard=()=>{
@@ -2423,6 +2429,7 @@ function askHow(key, label, icon, then) { setHowFor({ key, label, icon, then });
               </div>
             )}
             <TodaySteps userId={userId} toast={toast} onReward={rewardCoins} planSteps={planStepModels}
+              saved={savedForLater.map(h=>({ key:h.key, name:h.name, emoji:h.emoji, onRestore:()=>restoreHabit(h.key) }))}
               headerExtra={EnergyChip()} weekLabel={sustainMode ? '🌟 Sustain Mode' : `Week ${week}`} onOpenGoals={()=>setTab('goals')}/>
             <div style={{marginTop:4}}><TabBadHabits onAdd={()=>setBadHabitOpen(true)} onToast={toast} hideRestDay scroll compact/></div>
             <div style={{background:'#2d5a2d',border:'1.5px solid #3a6a3a',borderRadius:20,padding:20,color:'white'}}>
@@ -2557,6 +2564,7 @@ function askHow(key, label, icon, then) { setHowFor({ key, label, icon, then });
     <TabPillarGoals userId={userId} manualStats={manualStats} toast={toast} onReward={rewardCoins}
       renderSteps={(pk)=>stepsByPillar[pk]?.length ? StepCardsGrid(stepsByPillar[pk]) : null}
       stepCounts={stepCounts}
+      profile={{ style:quizStyle, chronotype }}
       toolbar={
         <div style={{display:'flex',gap:8,alignItems:'center',flexWrap:'wrap'}}>
           <button onClick={()=>setProgressOpen(true)} style={{padding:'8px 14px',background:'white',border:'1.5px solid #b5ceb5',borderRadius:99,cursor:'pointer',fontSize:12,fontWeight:600,color:'#3a6a3a',fontFamily:'DM Sans,sans-serif'}}>📊 My progress</button>
@@ -2574,8 +2582,8 @@ function askHow(key, label, icon, then) { setHowFor({ key, label, icon, then });
           )}
           {RemovedSteps()}
           {StepsProgressBar()}
-          <div style={{marginTop:18}}><ProgressStats/></div>
           <div style={{marginTop:24}}><TabBadHabits onAdd={()=>setBadHabitOpen(true)} onToast={toast}/></div>
+          <div style={{marginTop:24}}><ProgressStats/></div>
         </div>
       }/>
   );
