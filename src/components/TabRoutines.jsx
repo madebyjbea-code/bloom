@@ -3,6 +3,8 @@
 import { useState, useEffect, useRef } from 'react';
 import { useStore } from '../lib/store';
 import { supabase } from '../lib/supabase';
+import { listRoutines, findRoutine, saveCustomRoutine, deleteCustomRoutine, hideRoutine, unhideRoutine, getHiddenRoutines, newRoutineKey, suggestRoutines, addSuggestedRoutine, ROUTINE_ICONS, ROUTINE_COLORS } from '../lib/routines';
+import { PILLARS } from '../lib/habitPillars';
 
 // ── Default routine definitions (used as fallback if no customisation saved) ──
 // A step can carry `pillar` (+ `amount`): finishing that step on the timer
@@ -55,7 +57,9 @@ function fmt(s) {
 }
 
 // ── Step editor modal — reorder, edit durations, add/remove steps ──────────
-function StepEditorModal({ routineKey, steps, color, label, icon, allHabits, onSave, onClose }) {
+function StepEditorModal({ routineKey, steps, color, label, icon, allHabits, onSave, onClose, editableMeta = false }) {
+  const [metaLabel, setMetaLabel] = useState(label);
+  const [metaIcon, setMetaIcon] = useState(icon);
   const [editSteps, setEditSteps] = useState(steps.map((s, i) => ({ ...s, id: s.id || `${routineKey}_${i}` })));
   const [dragIdx, setDragIdx] = useState(null);
   const [dragOver, setDragOver] = useState(null);
@@ -110,9 +114,21 @@ function StepEditorModal({ routineKey, steps, color, label, icon, allHabits, onS
       <div onClick={e => e.stopPropagation()} style={{ background:'white', borderRadius:24, padding:26, width:520, maxWidth:'95vw', maxHeight:'90vh', overflowY:'auto' }}>
 
         <div style={{ display:'flex', justifyContent:'space-between', alignItems:'center', marginBottom:6 }}>
-          <h3 style={{ fontFamily:'Instrument Serif,serif', fontSize:20 }}>{icon} Edit {label}</h3>
+          <h3 style={{ fontFamily:'Instrument Serif,serif', fontSize:20 }}>{metaIcon} {editableMeta ? 'Your routine' : `Edit ${label}`}</h3>
           <button onClick={onClose} style={{ width:30, height:30, borderRadius:'50%', border:'1.5px solid #e8e4de', background:'transparent', cursor:'pointer', fontSize:14 }}>✕</button>
         </div>
+        {editableMeta && (
+          <div style={{ display:'flex', flexDirection:'column', gap:8, marginBottom:14 }}>
+            <input value={metaLabel} onChange={e => setMetaLabel(e.target.value)} placeholder="Name your routine" aria-label="Routine name"
+              style={{ padding:'10px 12px', borderRadius:10, border:'1.5px solid #e8e4de', fontSize:15, fontWeight:600, fontFamily:'DM Sans,sans-serif', outline:'none' }} />
+            <div style={{ display:'flex', flexWrap:'wrap', gap:4 }}>
+              {ROUTINE_ICONS.map(ic => (
+                <button key={ic} onClick={() => setMetaIcon(ic)} aria-label={`Icon ${ic}`}
+                  style={{ width:36, height:36, borderRadius:10, border:`1.5px solid ${metaIcon===ic?color:'#e8e4de'}`, background:metaIcon===ic?color+'22':'white', cursor:'pointer', fontSize:17 }}>{ic}</button>
+              ))}
+            </div>
+          </div>
+        )}
         <p style={{ fontSize:12, color:'#888', marginBottom:18 }}>
           Drag to reorder · click duration to edit · {totalMins} min total
         </p>
@@ -161,7 +177,7 @@ function StepEditorModal({ routineKey, steps, color, label, icon, allHabits, onS
         {/* Add from active habits */}
         {allHabits.length > 0 && (
           <div style={{ marginBottom:14 }}>
-            <div style={{ fontSize:11, fontWeight:600, textTransform:'uppercase', letterSpacing:'0.8px', color:'#888', marginBottom:8 }}>Add a habit step</div>
+            <div style={{ fontSize:11, fontWeight:600, textTransform:'uppercase', letterSpacing:'0.8px', color:'#888', marginBottom:8 }}>Add one of your baby steps</div>
             <div style={{ display:'flex', flexWrap:'wrap', gap:6 }}>
               {allHabits.filter(h => !editSteps.some(s => s.habitKey === h.key)).map(h => (
                 <button key={h.key} onClick={() => addHabitStep(h)}
@@ -195,7 +211,7 @@ function StepEditorModal({ routineKey, steps, color, label, icon, allHabits, onS
 
         <div style={{ display:'flex', gap:10 }}>
           <button onClick={onClose} style={{ flex:1, padding:12, background:'#f7f3ed', color:'#888', border:'none', borderRadius:12, fontSize:13, cursor:'pointer', fontFamily:'DM Sans,sans-serif' }}>Cancel</button>
-          <button onClick={() => onSave(editSteps)} style={{ flex:2, padding:12, background:'#1a2e1a', color:'white', border:'none', borderRadius:12, fontSize:13, fontWeight:600, cursor:'pointer', fontFamily:'DM Sans,sans-serif' }}>Save routine</button>
+          <button onClick={() => onSave(editSteps, { label: metaLabel.trim() || 'My routine', icon: metaIcon })} style={{ flex:2, padding:12, background:'#1a2e1a', color:'white', border:'none', borderRadius:12, fontSize:13, fontWeight:600, cursor:'pointer', fontFamily:'DM Sans,sans-serif' }}>Save routine</button>
         </div>
       </div>
     </div>
@@ -272,7 +288,16 @@ export default function TabRoutines({
   autoStart = null,          // { key, t } — Quick Start on Home: open this routine and start the timer
   onAutoStartHandled,
   onPillarProgress,          // (pillar, amount, step) — a pillar-tagged step was finished on the timer
+  profile = {},              // { style, chronotype } from the quiz, for suggestions
+  goalPillars = [],          // pillars their goals and steps cover, for suggestions
 }) {
+  // Re-read the routine list after adding, hiding or deleting one
+  const [, setListVersion] = useState(0);
+  const bump = () => setListVersion((v) => v + 1);
+  const routines = listRoutines(DEFAULT_ROUTINES);
+  const hiddenKeys = getHiddenRoutines();
+  const suggestions = suggestRoutines({ pillars: goalPillars, chronotype: profile.chronotype, style: profile.style }).slice(0, 3);
+  const [draft, setDraft] = useState(null); // a new routine being made: { key, label, icon, color }
   const setStats = useStore(s => s.setStats);
 
   const [routine,   setRoutine]   = useState(null);
@@ -297,10 +322,16 @@ export default function TabRoutines({
 
   // Get live steps for a routine (custom if saved, else default)
   function getSteps(key) {
-    return customSteps[key] || DEFAULT_ROUTINES[key]?.steps || [];
+    return customSteps[key] || findRoutine(DEFAULT_ROUTINES, key)?.steps || [];
   }
 
-  function saveSteps(key, steps) {
+  function saveSteps(key, steps, meta) {
+    // Their own routines keep name, icon and steps together
+    const own = draft?.key === key ? draft : findRoutine(DEFAULT_ROUTINES, key);
+    if (own && !own.isDefault) {
+      saveCustomRoutine(key, { label: meta?.label || own.label, icon: meta?.icon || own.icon, color: own.color, from: own.from, steps });
+      setDraft(null);
+    }
     const next = { ...customSteps, [key]: steps };
     setCustomSteps(next);
     localStorage.setItem('bloom-routine-steps', JSON.stringify(next));
@@ -353,8 +384,9 @@ export default function TabRoutines({
   }
 
   function startRoutine(key) {
-    runIdRef.current = Date.now();
     const steps = getSteps(key);
+    if (!steps.length) { toast?.('Add a step to this routine first'); setEditorOpen(key); return; }
+    runIdRef.current = Date.now();
     setRoutine(key);
     setRStep(0);
     setRSecs(steps[0].duration * 60);
@@ -427,7 +459,7 @@ export default function TabRoutines({
   }
 
   const activeSteps  = routine ? getSteps(routine) : [];
-  const r            = routine ? DEFAULT_ROUTINES[routine] : null;
+  const r            = routine ? findRoutine(DEFAULT_ROUTINES, routine) : null;
   const step         = activeSteps[rStep];
   const totalSecs    = step ? step.duration * 60 : 0;
   const elapsed      = totalSecs - rSecs;
@@ -443,10 +475,14 @@ export default function TabRoutines({
         <>
           <div style={{ fontFamily:'Instrument Serif,serif', fontSize:26, marginBottom:6, color:'#1a1a1a' }}>Your Routines</div>
           <p style={{ fontSize:14, color:'#888', marginBottom:22, lineHeight:1.6 }}>
-            Guided step-by-step sessions with a built-in timer. Customise the steps, durations, and order for each routine. Add habits so you can mark them complete right after you finish.
+            Guided step-by-step sessions with a built-in timer. Keep the ones that suit you, hide the rest, make your own, or add one suggested for you.
           </p>
+          <button onClick={() => { const key = newRoutineKey(); setDraft({ key, label: 'My routine', icon: '🌿', color: ROUTINE_COLORS[routines.length % ROUTINE_COLORS.length], isDefault: false }); setEditorOpen(key); }}
+            style={{ marginBottom:18, padding:'10px 18px', background:'#1a2e1a', color:'white', border:'none', borderRadius:99, fontSize:13, fontWeight:600, cursor:'pointer', fontFamily:'DM Sans,sans-serif' }}>
+            ＋ New routine
+          </button>
           <div style={{ display:'grid', gridTemplateColumns:'repeat(auto-fit,minmax(260px,1fr))', gap:16 }}>
-            {Object.entries(DEFAULT_ROUTINES).map(([k, r]) => {
+            {routines.map((r) => { const k = r.key;
               const steps       = getSteps(k);
               const todayCount  = getTodayRoutineCount(k);
               const freq        = getRoutineFreq(k);
@@ -455,7 +491,7 @@ export default function TabRoutines({
               const assigned    = getAssigned(k);
               const assignedObjs = assigned.map(key => allHabits.find(h => h.key === key)).filter(Boolean);
               const totalMins   = steps.reduce((a, s) => a + s.duration, 0);
-              const isCustomised = !!customSteps[k];
+              const isCustomised = r.isDefault && !!customSteps[k];
 
               return (
                 <div key={k} style={{ background:'white', border:`1.5px solid ${allDone?'#8aad8a':'#e8e4de'}`, borderRadius:20, padding:22, transition:'all 0.2s', borderTop:`3px solid ${r.color}` }}>
@@ -463,6 +499,11 @@ export default function TabRoutines({
                     <div style={{ fontSize:28 }}>{r.icon}</div>
                     <div style={{ display:'flex', gap:6, alignItems:'center' }}>
                       {allDone && <div style={{ fontSize:11, fontWeight:700, color:'#5a7a5a', background:'#f3f8f3', border:'1px solid #b5ceb5', borderRadius:99, padding:'3px 10px' }}>✓ Done today</div>}
+                      <button onClick={() => { if (r.isDefault) { hideRoutine(k); toast?.(`${r.label} hidden. Bring it back below`); } else if (window.confirm(`Delete ${r.label}?`)) { deleteCustomRoutine(k); toast?.(`${r.label} deleted`); } bump(); }}
+                        title={r.isDefault ? 'Hide this routine' : 'Delete this routine'}
+                        style={{ fontSize:11, color:'#aaa', background:'transparent', border:'1.5px solid #e8e4de', borderRadius:99, padding:'3px 10px', cursor:'pointer', fontFamily:'DM Sans,sans-serif' }}>
+                        {r.isDefault ? 'Hide' : 'Delete'}
+                      </button>
                       <button onClick={() => setEditorOpen(k)}
                         style={{ fontSize:11, color:'#888', background:'#f7f3ed', border:'1.5px solid #e8e4de', borderRadius:99, padding:'3px 10px', cursor:'pointer', fontFamily:'DM Sans,sans-serif', fontWeight:600 }}>
                         ✏️ Edit {isCustomised ? '·  custom' : ''}
@@ -514,7 +555,7 @@ export default function TabRoutines({
                   <div style={{ borderTop:'1px solid #f0ece6', paddingTop:12, marginBottom:14 }}>
                     <div style={{ display:'flex', justifyContent:'space-between', alignItems:'center', marginBottom:8 }}>
                       <div style={{ fontSize:11, fontWeight:600, textTransform:'uppercase', letterSpacing:0.5, color:'#888' }}>
-                        Linked habits {assignedObjs.length > 0 ? `(${assignedObjs.length})` : ''}
+                        Linked baby steps {assignedObjs.length > 0 ? `(${assignedObjs.length})` : ''}
                       </div>
                       <button onClick={() => setPickerOpen(k)}
                         style={{ fontSize:11, color:r.color, background:'transparent', border:`1px solid ${r.color}30`, borderRadius:99, padding:'3px 10px', cursor:'pointer', fontFamily:'DM Sans,sans-serif', fontWeight:600 }}>
@@ -522,7 +563,7 @@ export default function TabRoutines({
                       </button>
                     </div>
                     {assignedObjs.length === 0 ? (
-                      <div style={{ fontSize:11, color:'#bbb', fontStyle:'italic' }}>None yet — link habits so you can mark them after the routine finishes.</div>
+                      <div style={{ fontSize:11, color:'#bbb', fontStyle:'italic' }}>None yet. Link baby steps so you can tick them off when the routine finishes.</div>
                     ) : (
                       <div style={{ display:'flex', flexWrap:'wrap', gap:6 }}>
                         {assignedObjs.map(h => (
@@ -545,6 +586,43 @@ export default function TabRoutines({
             })}
           </div>
 
+          {/* Hidden default routines */}
+          {hiddenKeys.length > 0 && (
+            <div style={{ marginTop:18, display:'flex', flexWrap:'wrap', gap:6, alignItems:'center' }}>
+              <span style={{ fontSize:12, color:'#888', fontWeight:600 }}>Hidden:</span>
+              {hiddenKeys.filter(k => DEFAULT_ROUTINES[k]).map(k => (
+                <button key={k} onClick={() => { unhideRoutine(k); bump(); }}
+                  style={{ padding:'6px 12px', background:'white', border:'1px solid #e8e4de', borderRadius:99, fontSize:12, color:'#666', cursor:'pointer', fontFamily:'DM Sans,sans-serif' }}>
+                  {DEFAULT_ROUTINES[k].icon} {DEFAULT_ROUTINES[k].label} <span style={{ color:'#5a8a5a', fontWeight:700 }}>+ show</span>
+                </button>
+              ))}
+            </div>
+          )}
+
+          {/* Suggested routines, tailored to their goals and profile */}
+          {suggestions.length > 0 && (
+            <div style={{ marginTop:28 }}>
+              <div style={{ fontFamily:'Instrument Serif,serif', fontSize:22, marginBottom:4, color:'#1a1a1a' }}>Suggested for you</div>
+              <p style={{ fontSize:13, color:'#888', marginBottom:14 }}>Picked from your goals and your quiz. Add one and change anything you like.</p>
+              <div style={{ display:'grid', gridTemplateColumns:'repeat(auto-fit,minmax(240px,1fr))', gap:12 }}>
+                {suggestions.map(sg => (
+                  <div key={sg.id} style={{ background:'#fbf9f5', border:'1.5px dashed #d8cfc0', borderRadius:18, padding:18, display:'flex', flexDirection:'column', gap:8 }}>
+                    <div style={{ display:'flex', alignItems:'center', gap:8 }}><span style={{ fontSize:22 }}>{sg.icon}</span><span style={{ fontFamily:'Syne,sans-serif', fontSize:14, fontWeight:700 }}>{sg.label}</span></div>
+                    <div style={{ fontSize:12.5, color:'#666', lineHeight:1.5 }}>{sg.why}</div>
+                    <div style={{ display:'flex', flexWrap:'wrap', gap:4 }}>
+                      {sg.pillars.map(p => PILLARS[p] && <span key={p} style={{ fontSize:10.5, fontWeight:700, color:PILLARS[p].color, background:PILLARS[p].bg, borderRadius:99, padding:'2px 8px' }}>{PILLARS[p].icon} {PILLARS[p].label}</span>)}
+                    </div>
+                    <div style={{ fontSize:12, color:'#888' }}>{sg.steps.map(st => st.name).join(' · ')} · {sg.steps.reduce((a, st) => a + st.duration, 0)} min</div>
+                    <button onClick={() => { addSuggestedRoutine(sg); bump(); toast?.(`${sg.icon} ${sg.label} added to your routines`); }}
+                      style={{ marginTop:'auto', padding:9, background:'white', color:'#2d5a2d', border:'1.5px solid #b5ceb5', borderRadius:10, fontSize:13, fontWeight:600, cursor:'pointer', fontFamily:'DM Sans,sans-serif' }}>
+                      ＋ Add to my routines
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
           {/* Recent completions */}
           {Object.keys(routineLog).length > 0 && (
             <div style={{ marginTop:24, background:'white', border:'1.5px solid #e8e4de', borderRadius:20, padding:20 }}>
@@ -554,7 +632,7 @@ export default function TabRoutines({
                   const parts = k.split('_');
                   const dateStr = parts[parts.length - 1];
                   const routineKey = parts.slice(0,-1).join('_');
-                  const rd = DEFAULT_ROUTINES[routineKey];
+                  const rd = findRoutine(DEFAULT_ROUTINES, routineKey);
                   if (!rd) return null;
                   return (
                     <div key={k} style={{ display:'flex', alignItems:'center', gap:12, padding:'10px 14px', background:'#f7f3ed', borderRadius:12, border:'1px solid #e8e4de' }}>
@@ -569,25 +647,31 @@ export default function TabRoutines({
           )}
 
           {/* Step editor modal */}
-          {editorOpen && (
-            <StepEditorModal
-              routineKey={editorOpen}
-              steps={getSteps(editorOpen)}
-              color={DEFAULT_ROUTINES[editorOpen].color}
-              label={DEFAULT_ROUTINES[editorOpen].label}
-              icon={DEFAULT_ROUTINES[editorOpen].icon}
-              allHabits={allHabits}
-              onSave={(steps) => saveSteps(editorOpen, steps)}
-              onClose={() => setEditorOpen(null)}
-            />
-          )}
+          {editorOpen && (() => {
+            const er = draft?.key === editorOpen ? draft : findRoutine(DEFAULT_ROUTINES, editorOpen);
+            if (!er) return null;
+            return (
+              <StepEditorModal
+                key={editorOpen}
+                routineKey={editorOpen}
+                steps={getSteps(editorOpen)}
+                color={er.color}
+                label={er.label}
+                icon={er.icon}
+                editableMeta={!er.isDefault}
+                allHabits={allHabits}
+                onSave={(steps, meta) => saveSteps(editorOpen, steps, meta)}
+                onClose={() => { setEditorOpen(null); setDraft(null); }}
+              />
+            );
+          })()}
 
           {/* Habit picker modal */}
           {pickerOpen && (
             <div onClick={() => setPickerOpen(null)} style={{ position:'fixed', inset:0, background:'rgba(0,0,0,0.5)', display:'flex', alignItems:'center', justifyContent:'center', zIndex:300, padding:16 }}>
               <div onClick={e => e.stopPropagation()} style={{ background:'white', borderRadius:24, padding:26, width:480, maxWidth:'95vw', maxHeight:'80vh', overflowY:'auto' }}>
                 <div style={{ display:'flex', justifyContent:'space-between', alignItems:'center', marginBottom:6 }}>
-                  <h3 style={{ fontFamily:'Instrument Serif,serif', fontSize:20 }}>{DEFAULT_ROUTINES[pickerOpen].icon} {DEFAULT_ROUTINES[pickerOpen].label}</h3>
+                  <h3 style={{ fontFamily:'Instrument Serif,serif', fontSize:20 }}>{findRoutine(DEFAULT_ROUTINES, pickerOpen)?.icon} {findRoutine(DEFAULT_ROUTINES, pickerOpen)?.label}</h3>
                   <button onClick={() => setPickerOpen(null)} style={{ width:30, height:30, borderRadius:'50%', border:'1.5px solid #e8e4de', background:'transparent', cursor:'pointer', fontSize:14 }}>✕</button>
                 </div>
                 <p style={{ fontSize:12, color:'#888', marginBottom:18 }}>Habits you link here will appear as a checklist when you finish this routine.</p>

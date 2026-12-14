@@ -24,7 +24,8 @@ import TabBadHabits, { RestDayToggle } from './TabBadHabits';
 import BadHabitModal from './BadHabitModal';
 import QuizAnalytics from './QuizAnalytics';
 import TabHabitReview from './TabHabitReview';
-import TabRoutinesEnhanced from './TabRoutines';
+import TabRoutinesEnhanced, { DEFAULT_ROUTINES } from './TabRoutines';
+import { listRoutines } from '../lib/routines';
 import TabNourish from './TabNourish';
 import TabCompanion from './TabCompanion';
 import EnergyModeModal, { ModeEditor } from './EnergyModeModal';
@@ -130,12 +131,14 @@ const SCENES = [
   { key: 'autumn_forest', name: 'Autumn Forest',   gradient: 'linear-gradient(160deg,#e8a850,#b86820)', emoji: '🍂', cost: 250 },
 ];
 
-// Top-level sidebar (5 items). Goals + More expand into sub-tabs below.
+// Top-level sidebar (6 items). Goals + More expand into sub-tabs below.
+// Routines has its own item (Dec 2026); it used to sit under Goals and on Home.
 // Habits folded into Goals (Dec 2026): they're the baby steps under each
 // pillar's goals now. The old 'habits' tab key still opens Goals.
 const NAV = [
   { key: 'dashboard', icon: '🌿', label: 'Home' },
   { key: 'goals',     icon: '🎯', label: 'Goals' },
+  { key: 'routines',  icon: '⏱', label: 'Routines' },
   { key: 'companion', icon: '🌸', label: 'Companion' },
   { key: 'nourish',   icon: '🥗', label: 'Nourish' },
   { key: 'more',      icon: '☰',  label: 'More' },
@@ -146,7 +149,6 @@ const NAV = [
 const GROUPS = {
   goals: [
     { key: 'goals',    icon: '🎯', label: 'Goals' },
-    { key: 'routines', icon: '⏱', label: 'Routines' },
     { key: 'science',  icon: '🔬', label: 'Why it works' },
   ],
   more: [
@@ -823,7 +825,9 @@ function askHow(key, label, icon, then) { setHowFor({ key, label, icon, then });
     return (filtered.length > 0 ? filtered : baseHabits).concat(activeCustomHabits);
   })();
   // Routines in a shape the day planner understands (duration = sum of steps)
-  const routineList = Object.entries(ROUTINES).map(([key,r])=>({ key, label:r.label, icon:r.icon, color:r.color, duration:r.steps.reduce((a,st)=>a+st.duration,0) }));
+  // Routines in a shape the day planner understands, including ones they made (duration = sum of steps)
+  const routineList = (()=>{ let edits={}; try{ edits=JSON.parse(localStorage.getItem('bloom-routine-steps')||'{}'); }catch{}
+    return listRoutines(DEFAULT_ROUTINES).map(r=>({ key:r.key, label:r.label, icon:r.icon, color:r.color, duration:(edits[r.key]||r.steps||[]).reduce((a,st)=>a+(st.duration||0),0) })); })();
 
   // Progress: normal habits from done[], re-proving habits by frequency-aware check
   //   daily (7x/week): logged today counts as done
@@ -2448,17 +2452,6 @@ function askHow(key, label, icon, then) { setHowFor({ key, label, icon, then });
               saved={savedForLater.map(h=>({ key:h.key, name:h.name, emoji:h.emoji, onRestore:()=>restoreHabit(h.key) }))}
               headerExtra={EnergyChip()} weekLabel={sustainMode ? '🌟 Sustain Mode' : `Week ${week}`} onOpenGoals={()=>setTab('goals')}/>
             <div style={{marginTop:4}}><TabBadHabits onAdd={()=>setBadHabitOpen(true)} onToast={toast} hideRestDay scroll compact/></div>
-            <div style={{background:'#2d5a2d',border:'1.5px solid #3a6a3a',borderRadius:20,padding:20,color:'white'}}>
-                <div style={{fontSize:10,fontWeight:600,textTransform:'uppercase',letterSpacing:'1.2px',color:'#bcd8bc',marginBottom:14}}>Quick start a routine</div>
-                <div style={{display:'flex',flexDirection:'column',gap:8}}>
-                  {Object.entries(ROUTINES).map(([k,r])=>(
-                    <button key={k} onClick={()=>startRoutine(k)} style={{display:'flex',alignItems:'center',gap:10,padding:'10px 13px',background:'rgba(255,255,255,0.1)',border:'1px solid rgba(255,255,255,0.16)',borderRadius:10,cursor:'pointer',color:'white',fontFamily:'DM Sans,sans-serif',fontSize:13,textAlign:'left',transition:'all 0.2s'}}>
-                      <span style={{fontSize:18}}>{r.icon}</span>
-                      <div><div style={{fontWeight:500}}>{r.label}</div><div style={{fontSize:10,color:'#bcd8bc'}}>{r.steps.reduce((a,s)=>a+s.duration,0)} min · {r.steps.length} steps</div></div>
-                    </button>
-                  ))}
-                </div>
-              </div>
             <div style={{background:'white',border:'1.5px solid #e8e4de',borderRadius:20,padding:20}}>
               <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:12}}>
                 <div style={{fontSize:10,fontWeight:600,textTransform:'uppercase',letterSpacing:'1.2px',color:'#888'}}>
@@ -3294,7 +3287,7 @@ function askHow(key, label, icon, then) { setHowFor({ key, label, icon, then });
 
           {tab==='science'    && <TabHabitReview habits={habits} customHabits={customHabits}/>}
           {tab==='nourish'    && <TabNourish userId={userId} coins={coins} setStats={setStats} toast={toast}/>}
-          {tab==='routines'   && <TabRoutinesEnhanced routineLog={routineLog} setRoutineLog={setRoutineLog} routineFreqs={routineFreqs} setRoutineFreqs={setRoutineFreqs} coins={coins} userId={userId} toast={toast} allHabits={allHabits} autoStart={autoRoutine} onAutoStartHandled={()=>setAutoRoutine(null)}
+          {tab==='routines'   && <TabRoutinesEnhanced profile={{ style:quizStyle, chronotype }} goalPillars={[...new Set(allHabits.map(h=>pillarForHabit(h)).filter(Boolean))]} routineLog={routineLog} setRoutineLog={setRoutineLog} routineFreqs={routineFreqs} setRoutineFreqs={setRoutineFreqs} coins={coins} userId={userId} toast={toast} allHabits={allHabits} autoStart={autoRoutine} onAutoStartHandled={()=>setAutoRoutine(null)}
             onPillarProgress={(p,amt,step)=>{ bumpPillar(p,amt,step); toast(`${{movement:'🏃',mindfulness:'🧘',water:'💧',connection:'🤝'}[p]||'✓'} ${step?.name||'Step'} counted toward ${p==='water'?'hydration':p}`); }}/>}
           {tab==='planner' && canSchedule && TabPlanner()}
           {tab==='planet'     && TabPlanet()}
