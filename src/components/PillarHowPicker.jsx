@@ -18,11 +18,19 @@ const chip = (on) => ({
   background: on ? '#f0f7f0' : 'white', color: on ? '#3a6a3a' : '#555',
 });
 
-export default function PillarHowPicker({ pillarKey, goals = [], loading = false, value, onChange }) {
+// The choices are baby steps (the plan's steps for this pillar and each goal's
+// steps), not the goals themselves. A goal without steps is offered by name.
+export default function PillarHowPicker({ pillarKey, goals = [], planSteps = [], loading = false, value, onChange }) {
   const [custom, setCustom] = useState(() => getCustomHows(pillarKey));
   const [text, setText] = useState('');
 
   const isGoalOn = (g) => value?.source === 'goal' && value.id === g.id;
+  const isStepOn = (id) => value?.source === 'step' && value.id === id;
+  const stepChoices = [
+    ...planSteps.map((h) => ({ id: `habit:${h.key}`, label: h.name, emoji: h.emoji })),
+    ...goals.flatMap((g) => goalSteps(g).map((st, i) => ({ id: `${g.id}:${i}`, label: st, goal: g.name }))),
+  ];
+  const steplessGoals = goals.filter((g) => !goalSteps(g).length);
   const isCustomOn = (label) => value?.source === 'custom' && value.label === label;
 
   function useText() {
@@ -42,13 +50,20 @@ export default function PillarHowPicker({ pillarKey, goals = [], loading = false
 
       {loading && <div style={{ fontSize: 12, color: '#aaa' }}>Loading your goals…</div>}
 
-      {!loading && goals.length > 0 && (
+      {!loading && (stepChoices.length > 0 || steplessGoals.length > 0) && (
         <div>
-          <div style={sub}>Your goals</div>
+          <div style={sub}>Your baby steps</div>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-            {goals.map((g) => (
+            {stepChoices.map((c) => (
+              <button key={c.id} title={c.goal || undefined}
+                onClick={() => onChange({ source: 'step', id: c.id, label: c.label, goal: c.goal || null })}
+                style={chip(isStepOn(c.id))}>
+                {c.emoji ? `${c.emoji} ` : ''}{c.label}
+              </button>
+            ))}
+            {steplessGoals.map((g) => (
               <button key={g.id}
-                onClick={() => onChange({ source: 'goal', id: g.id, label: g.name, steps: goalSteps(g) })}
+                onClick={() => onChange({ source: 'goal', id: g.id, label: g.name, steps: [] })}
                 style={chip(isGoalOn(g))}>
                 🎯 {g.name}
               </button>
@@ -57,9 +72,9 @@ export default function PillarHowPicker({ pillarKey, goals = [], loading = false
         </div>
       )}
 
-      {!loading && goals.length === 0 && (
+      {!loading && stepChoices.length === 0 && steplessGoals.length === 0 && (
         <div style={{ fontSize: 12, color: '#999', lineHeight: 1.5 }}>
-          No goals under this pillar yet. Add one in Goals, or type something below.
+          No baby steps under this pillar yet. Add a goal in Goals, or type something below.
         </div>
       )}
 
@@ -106,7 +121,7 @@ export default function PillarHowPicker({ pillarKey, goals = [], loading = false
     </div>
   );
 }
-export function PillarHowSheet({ pillar, userId, onContinue, onClose }) {
+export function PillarHowSheet({ pillar, userId, onContinue, onClose, planSteps = [] }) {
   const [how, setHow] = useState(() => getTodayHow(pillar.key));
   const [goals, setGoals] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -135,7 +150,7 @@ export function PillarHowSheet({ pillar, userId, onContinue, onClose }) {
           <h2 style={{ fontFamily: 'Instrument Serif,serif', fontSize: 22, margin: 0 }}>{pillar.icon} {pillar.label}</h2>
           <button onClick={onClose} aria-label="Close" style={{ width: 30, height: 30, borderRadius: '50%', border: '1.5px solid #e8e4de', background: 'transparent', cursor: 'pointer', fontSize: 15 }}>✕</button>
         </div>
-        <PillarHowPicker pillarKey={pillar.key} goals={goals} loading={loading} value={how} onChange={pick} />
+        <PillarHowPicker pillarKey={pillar.key} goals={goals} planSteps={planSteps} loading={loading} value={how} onChange={pick} />
         <button onClick={onContinue}
           style={{ width: '100%', padding: 13, borderRadius: 12, border: 'none', background: '#5a7a5a', color: 'white', fontSize: 14, fontWeight: 600, cursor: 'pointer', fontFamily: FONT }}>
           {how ? 'Continue' : 'Skip for now'}
