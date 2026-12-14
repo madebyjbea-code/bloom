@@ -41,7 +41,7 @@ export default function TermsPage() {
       <div style={S.box}>
         <p style={{ ...S.p, margin: 0 }}>
           <strong>The short version:</strong> a founding membership is a one-time payment for ongoing access to WELL,
-          with no subscription. If it isn't right for you, ask for a refund within 14 days. WELL supports healthy habits
+          with no subscription. Because you get access straight away, purchases are not refundable. WELL supports healthy habits
           but is not medical advice. Be kind in the community.
         </p>
       </div>
@@ -65,11 +65,15 @@ export default function TermsPage() {
         <li>Paid extras, such as 1:1 coaching, may be offered separately. Anything included with your membership is stated on the page where you bought it.</li>
       </ul>
 
-      <h2 style={S.h2}>3. Refunds</h2>
+      <h2 style={S.h2}>3. No refunds</h2>
       <p style={S.p}>
-        If WELL isn't right for you, email us within <strong>14 days</strong> of your purchase and we'll refund you in full,
-        no questions asked. The refund goes back to your original payment method through Shopify, and your access code stops
-        working. This is in addition to any rights you have under EU and Dutch consumer law.
+        WELL is a digital product that you can use as soon as your access code arrives. When you buy, you ask us to give you
+        access straight away and you agree that, once you have it, you lose the 14-day right of withdrawal that normally
+        applies to online purchases in the EU. For that reason, founding memberships are <strong>not refundable</strong>.
+      </p>
+      <p style={S.p}>
+        This doesn't affect your legal rights if WELL doesn't work as described. If something is wrong, contact us and we'll
+        fix it, or put it right in another way the law requires.
       </p>
 
       <h2 style={S.h2}>4. Not medical advice</h2>
