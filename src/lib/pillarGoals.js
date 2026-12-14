@@ -262,3 +262,59 @@ export function setStepTicks(goalId, ticks) {
     localStorage.setItem(STEP_KEY, JSON.stringify({ [today]: day })); // only today is kept
   } catch {}
 }
+
+// ── Upgrading goals saved from the old templates ────────────────────────────
+// The first templates gave specific steps ("Push-up ladder, 15 min"). Goals
+// saved from them, with their steps untouched, move to the new template's
+// general ideas. Goals with edited or own steps are left alone.
+const LEGACY = {
+  'Home strength training sessions': ['Strength training at home', ['Push-up ladder, 15 min', 'Stretch after training, 5 min']],
+  'Get outside every day': ['Get outside every day', ['Get outside, 15 min']],
+  'Move more on work days': ['Move more on work days', ['Lunch walk, 10 min', 'Take the stairs']],
+  'Train for a 5K': ['Build up to a 5K', ['Walk-run session, 25 min']],
+  'Lights out by 22:30 on work nights': ['A steady bedtime on work nights', ['Phone off at 21:30', 'Wind-down routine, 15 min']],
+  'Morning light within an hour of waking': ['Morning light soon after waking', ['10 min outside or by a bright window']],
+  'A calmer wind-down': ['A calmer wind-down', ['Dim the lights', 'Read or stretch, 10 min']],
+  'Protein-first breakfast': ['A protein-first breakfast', ['Protein at breakfast']],
+  '30 different plants a week': ['More variety of plants', ['Add one new plant today']],
+  'Cook at home more': ['Cook at home more', ['Cook one meal at home']],
+  'One meal without screens': ['One meal without screens', ['Eat one meal screen-free']],
+  'Water before coffee': ['Water before coffee', ['Full glass of water on waking']],
+  'Carry a bottle': ['Drink steadily through the day', ['Fill your bottle in the morning']],
+  'A daily breathing practice': ['A daily breathing practice', ['Box breathing, 5 min']],
+  'Evening gratitude': ['Evening gratitude', ['Write 3 good things']],
+  'Plan tomorrow tonight': ['Plan tomorrow tonight', ['Tomorrow plan, 5 min']],
+  'Call family every week': ['Stay close to family', ['Call family']],
+  'Reach out to a friend': ['Reach out to friends', ['Message or meet a friend']],
+  'A date with yourself': ['Time for yourself', ['Self-date, 1 hour']],
+};
+
+// New steps for a goal still on old template steps, or null to leave it
+export function upgradedSteps(goal, style) {
+  const hit = LEGACY[goal?.name];
+  const steps = goalSteps(goal);
+  if (!hit || !steps.length || !steps.every((s) => hit[1].includes(s))) return null;
+  const t = Object.values(GOAL_TEMPLATES).flat().find((x) => x.name === hit[0]);
+  return t ? defaultSteps(t, style) : null;
+}
+
+// ── Steps done several times a day ("3x 5-min movement snacks") ─────────────
+// Each one is logged on its own; the step counts as done after the last.
+export function repeatCount(name) {
+  const m = String(name || '').match(/^\s*(\d+)\s*[x×]\s/i);
+  const n = m ? parseInt(m[1], 10) : 1;
+  return n > 1 && n <= 12 ? n : 1;
+}
+const REP_KEY = 'bloom-step-repeats'; // { date: { stepId: n } }, today only
+export function getRepeatDone(id) {
+  try { return (JSON.parse(localStorage.getItem(REP_KEY) || '{}')[key(new Date())] || {})[id] || 0; } catch { return 0; }
+}
+export function setRepeatDone(id, n) {
+  try {
+    const all = JSON.parse(localStorage.getItem(REP_KEY) || '{}');
+    const today = key(new Date());
+    const day = { ...(all[today] || {}) };
+    if (n > 0) day[id] = n; else delete day[id];
+    localStorage.setItem(REP_KEY, JSON.stringify({ [today]: day }));
+  } catch {}
+}

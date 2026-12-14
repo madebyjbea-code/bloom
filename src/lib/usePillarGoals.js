@@ -6,11 +6,12 @@
 
 import { useEffect, useState } from 'react';
 import { createGoal, getGoals, getGoalLogsForWeek, getWeekStart, logGoalInstance, updateGoal } from './goalsTasks';
-import { GOAL_REWARD_COINS, goalSteps, getStepTicks, setStepTicks } from './pillarGoals';
+import { GOAL_REWARD_COINS, goalSteps, getStepTicks, setStepTicks, upgradedSteps, repeatCount, getRepeatDone, setRepeatDone } from './pillarGoals';
 
 const todayKey = () => new Date().toISOString().split('T')[0];
 
-export function usePillarGoals(userId, { toast = () => {}, onReward } = {}) {
+export function usePillarGoals(userId, { toast = () => {}, onReward, style = null } = {}) {
+  const [, setRepTick] = useState(0);
   const [goals, setGoals] = useState([]);
   const [logs, setLogs] = useState({});
   const [loading, setLoading] = useState(true);
@@ -21,7 +22,13 @@ export function usePillarGoals(userId, { toast = () => {}, onReward } = {}) {
     if (!userId) { setLoading(false); return; }
     const [g, l] = await Promise.all([getGoals(userId), getGoalLogsForWeek(userId, getWeekStart())]);
     // Goals tied to a single habit card live on that card; these are pillar goals
-    const mine = g.filter((x) => !x.linked_habit_key);
+    let mine = g.filter((x) => !x.linked_habit_key);
+    // Goals still on the old, very specific template steps get the new ideas
+    mine = await Promise.all(mine.map(async (x) => {
+      const next = upgradedSteps(x, style);
+      if (!next) return x;
+      return (await updateGoal(x.id, { steps: next })) ? { ...x, steps: next } : x;
+    }));
     setGoals(mine); setLogs(l);
     const t = {}; mine.forEach((x) => { t[x.id] = getStepTicks(x.id); }); setTicks(t);
     setLoading(false);
@@ -44,10 +51,22 @@ export function usePillarGoals(userId, { toast = () => {}, onReward } = {}) {
     } else toast(`✓ ${g.name}: ${before + 1} of ${g.weekly_target} this week`);
   }
 
+  // "3x …" steps: each tap logs one; the step ticks after the last one
+  const repeatOf = (g, i) => {
+    const n = repeatCount(goalSteps(g)[i]);
+    return { n, done: isStepDone(g, i) ? n : getRepeatDone(`${g.id}:${i}`) };
+  };
+
   function tick(g, i) {
     if (loggedToday(g)) return;
     const steps = goalSteps(g);
     const cur = ticks[g.id] || [];
+    const n = repeatCount(steps[i]);
+    if (n > 1 && !cur.includes(i)) {
+      const c = getRepeatDone(`${g.id}:${i}`) + 1;
+      if (c < n) { setRepeatDone(`${g.id}:${i}`, c); setRepTick((x) => x + 1); toast(`✓ ${c} of ${n}`); return; }
+      setRepeatDone(`${g.id}:${i}`, 0);
+    }
     const next = cur.includes(i) ? cur.filter((x) => x !== i) : [...cur, i];
     setTicks((prev) => ({ ...prev, [g.id]: next }));
     setStepTicks(g.id, next);
@@ -71,5 +90,5 @@ export function usePillarGoals(userId, { toast = () => {}, onReward } = {}) {
     return false;
   }
 
-  return { goals, logs, loading, ticks, celebrate, countOf, loggedToday, logToday, tick, isStepDone, addGoal, archive, reload: load };
+  return { goals, logs, loading, ticks, celebrate, countOf, loggedToday, logToday, tick, isStepDone, repeatOf, addGoal, archive, reload: load };
 }

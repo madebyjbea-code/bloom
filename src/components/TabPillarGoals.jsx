@@ -179,7 +179,7 @@ export default function TabPillarGoals({ userId, manualStats = {}, toast = () =>
   const [filter, setFilter] = useState('all');
   const [adding, setAdding] = useState(null); // pillar key when the sheet is open
   const [openGoal, setOpenGoal] = useState(null);
-  const { goals, loading, celebrate, countOf, loggedToday, logToday, tick, isStepDone, addGoal: add, archive: archiveGoal } = usePillarGoals(userId, { toast, onReward });
+  const { goals, loading, celebrate, countOf, loggedToday, logToday, tick, isStepDone, repeatOf, addGoal: add, archive: archiveGoal } = usePillarGoals(userId, { toast, onReward, style: profile.style });
 
   const flags = useMemo(() => weekMinimumFlags(manualStats), [manualStats]);
   const mins = getMinimums();
@@ -283,6 +283,7 @@ export default function TabPillarGoals({ userId, manualStats = {}, toast = () =>
                                 style={{ display: 'flex', alignItems: 'center', gap: 10, background: '#faf7f2', border: 'none', borderRadius: 12, padding: '10px 12px', cursor: loggedToday(g) ? 'default' : 'pointer', textAlign: 'left', fontFamily: FONT, color: 'inherit' }}>
                                 <span style={{ width: 22, height: 22, borderRadius: 7, boxSizing: 'border-box', border: on ? 'none' : '2px solid #c9c1b4', background: on ? '#2d5a2d' : 'transparent', color: 'white', fontSize: 12, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>{on ? '✓' : ''}</span>
                                 <span style={{ flex: 1, fontSize: 13.5, fontWeight: 600 }}>{s}</span>
+                                {repeatOf(g, i).n > 1 && <span style={{ fontSize: 11, fontWeight: 700, color: P.color }}>{repeatOf(g, i).done}/{repeatOf(g, i).n}</span>}
                               </button>
                             );
                           })}

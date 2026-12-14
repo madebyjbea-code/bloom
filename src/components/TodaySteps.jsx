@@ -34,7 +34,17 @@ function ReleaseButton({ onRelease, name }) {
   );
 }
 
-function Row({ on, title, sub, onClick, emoji, onRelease }) {
+// "2/3" dots for steps done several times a day
+function Repeat({ r }) {
+  if (!r || r.n < 2) return null;
+  return (
+    <span aria-label={`${r.done} of ${r.n}`} style={{ display: 'inline-flex', gap: 3, marginTop: 3 }}>
+      {Array.from({ length: r.n }, (_, k) => <span key={k} style={{ width: 8, height: 8, borderRadius: 9, background: k < r.done ? '#5a8a5a' : '#ddd6ca' }} />)}
+    </span>
+  );
+}
+
+function Row({ on, title, sub, onClick, emoji, onRelease, repeat }) {
   return (
     <div style={{ display: 'flex', alignItems: 'center', gap: 4, background: on ? '#f3f8f3' : '#faf7f2', borderRadius: 12 }}>
     <button onClick={onClick} aria-pressed={on}
@@ -44,6 +54,7 @@ function Row({ on, title, sub, onClick, emoji, onRelease }) {
       <span style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column' }}>
         <span style={{ fontSize: 13.5, fontWeight: 600, textDecoration: on ? 'line-through' : 'none', color: on ? '#6a8a6a' : '#1f2a1f' }}>{title}</span>
         {sub && <span style={{ fontSize: 11.5, color: '#8a8a80' }}>{sub}</span>}
+        <Repeat r={repeat} />
       </span>
     </button>
     <ReleaseButton onRelease={onRelease} name={title} />
@@ -51,9 +62,9 @@ function Row({ on, title, sub, onClick, emoji, onRelease }) {
   );
 }
 
-export default function TodaySteps({ userId, toast, onReward, planSteps = [], saved = [], headerExtra = null, weekLabel = '', onOpenGoals }) {
+export default function TodaySteps({ userId, toast, onReward, style = null, planSteps = [], saved = [], headerExtra = null, weekLabel = '', onOpenGoals }) {
   const [showSaved, setShowSaved] = useState(false);
-  const { goals, loading, celebrate, tick, isStepDone } = usePillarGoals(userId, { toast, onReward });
+  const { goals, loading, celebrate, tick, isStepDone, repeatOf, loggedToday, logToday } = usePillarGoals(userId, { toast, onReward, style });
 
   // Group everything by pillar
   const groups = {};
@@ -61,6 +72,8 @@ export default function TodaySteps({ userId, toast, onReward, planSteps = [], sa
   planSteps.forEach((s) => push(s.pillar || 'other', { type: 'plan', s }));
   goals.forEach((g) => {
     const steps = goalSteps(g);
+    // A goal without baby steps shows as one step: logging it counts the day
+    if (!steps.length) push(goalPillar(g), { type: 'whole', g });
     steps.forEach((name, i) => push(goalPillar(g), { type: 'goal', g, i, name }));
   });
   const order = [...PILLAR_ORDER, 'other'].filter((k) => groups[k]?.length);
@@ -69,6 +82,7 @@ export default function TodaySteps({ userId, toast, onReward, planSteps = [], sa
   let total = 0, doneN = 0;
   order.forEach((k) => groups[k].forEach((it) => {
     if (it.type === 'plan') { if (it.s.kind === 'pick') return; total++; if (it.s.done) doneN++; }
+    else if (it.type === 'whole') { total++; if (loggedToday(it.g)) doneN++; }
     else { total++; if (isStepDone(it.g, it.i)) doneN++; }
   }));
   const pct = total ? Math.round((doneN / total) * 100) : 0;
@@ -99,17 +113,22 @@ export default function TodaySteps({ userId, toast, onReward, planSteps = [], sa
         </p>
       )}
 
+      {order.length > 0 && (
+      <div className="habits-scroll" style={{ display: 'flex', alignItems: 'flex-start', gap: 10, overflowX: 'auto', scrollSnapType: 'x mandatory', paddingBottom: 6, WebkitOverflowScrolling: 'touch' }}>
       {order.map((pk) => {
         const P = PILLARS[pk] || OTHER;
         return (
-          <section key={pk} style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+          <section key={pk} style={{ flex: '0 0 260px', maxWidth: '80vw', scrollSnapAlign: 'start', display: 'flex', flexDirection: 'column', gap: 6, border: '1px solid #eee8de', borderRadius: 16, padding: 10, boxSizing: 'border-box' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, fontWeight: 700, color: P.color }}>
               <span style={{ width: 22, height: 22, borderRadius: 7, background: P.bg, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', fontSize: 12 }}>{P.icon}</span>
               {P.label}
             </div>
             {groups[pk].map((it) => {
+              if (it.type === 'whole') {
+                return <Row key={it.g.id} on={loggedToday(it.g)} emoji={it.g.emoji} title={it.g.name} sub="Your goal" onClick={() => logToday(it.g)} />;
+              }
               if (it.type === 'goal') {
-                return <Row key={`${it.g.id}-${it.i}`} on={isStepDone(it.g, it.i)} title={it.name} sub={it.g.name} onClick={() => tick(it.g, it.i)} />;
+                return <Row key={`${it.g.id}-${it.i}`} on={isStepDone(it.g, it.i)} title={it.name} sub={it.g.name} repeat={repeatOf(it.g, it.i)} onClick={() => tick(it.g, it.i)} />;
               }
               const s = it.s;
               if (s.kind === 'pick') {
@@ -128,11 +147,13 @@ export default function TodaySteps({ userId, toast, onReward, planSteps = [], sa
                   </div>
                 );
               }
-              return <Row key={s.key} on={s.done} emoji={s.emoji} title={s.name} sub={s.sub} onClick={s.onTap} onRelease={s.onRelease} />;
+              return <Row key={s.key} on={s.done} emoji={s.emoji} title={s.name} sub={s.sub} repeat={s.repeat} onClick={s.onTap} onRelease={s.onRelease} />;
             })}
           </section>
         );
       })}
+      </div>
+      )}
 
       {saved.length > 0 && (
         <div>

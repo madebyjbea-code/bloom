@@ -46,6 +46,7 @@ import FreshStartModal from './FreshStartModal';
 import AdminPanel from './AdminPanel';
 import TabPillarGoals from './TabPillarGoals';
 import TodaySteps from './TodaySteps';
+import { repeatCount, getRepeatDone, setRepeatDone } from '../lib/pillarGoals';
 import RetakeQuiz from './RetakeQuiz';
 import { fitHabits, memberResultLabel } from '../lib/quiz';
 import { getPlanAnswers, deletePlanAnswers } from '../lib/planAnswers';
@@ -1491,6 +1492,20 @@ function askHow(key, label, icon, then) { setHowFor({ key, label, icon, then });
     }
   }
 
+  // "3x 5-min …" steps: each tap logs one; the real log happens on the last
+  const [, setRepTick] = useState(0);
+  const repeatOf = (id, name, isDone) => { const n = repeatCount(name); return { n, done: isDone ? n : getRepeatDone(id) }; };
+  function withRepeat(id, name, isDone, action){
+    const n = repeatCount(name);
+    if(n>1 && !isDone){
+      const c = getRepeatDone(id)+1;
+      if(c<n){ setRepeatDone(id, c); setRepTick(x=>x+1); toast(`✓ ${c} of ${n} · ${name}`); return; }
+      setRepeatDone(id, 0);
+    }
+    action();
+  }
+  const tapHabit = (h) => withRepeat(`habit:${h.key}`, h.name, done.includes(h.key), ()=>toggleHabit(h));
+
   async function toggleHabit(h){
     const isD=done.includes(h.key);
     toggleH(h.key);
@@ -1978,7 +1993,7 @@ function askHow(key, label, icon, then) { setHowFor({ key, label, icon, then });
               {h.isCustom&&<div style={{position:'absolute',top:8,right:8,fontSize:9,fontWeight:700,color:'#d4af6a',textTransform:'uppercase',letterSpacing:0.5}}>custom</div>}
               <div style={{display:'flex',justifyContent:'space-between',alignItems:'flex-start',marginBottom:7}}>
                 <div style={{display:'flex',alignItems:'center',gap:6}}>
-                  <span style={{fontSize:20,cursor:'pointer'}} onClick={()=>toggleHabit(h)}>{h.emoji}</span>
+                  <span style={{fontSize:20,cursor:'pointer'}} onClick={()=>tapHabit(h)}>{h.emoji}</span>
                   {streak>0&&(
                     <div style={{display:'flex',alignItems:'center',gap:3,background:streak>=7?'#fff8e6':streak>=3?'#fff3e0':'#f7f3ed',border:`1px solid ${streak>=7?'#d4af6a':streak>=3?'#e8a43a':'#e8e4de'}`,borderRadius:99,padding:'2px 7px'}}>
                       <span style={{fontSize:10}}>{streak>=7?'🔥':streak>=3?'⚡':'🌱'}</span>
@@ -1994,11 +2009,11 @@ function askHow(key, label, icon, then) { setHowFor({ key, label, icon, then });
                       onMouseOver={e=>{e.currentTarget.style.borderColor='#e07070';e.currentTarget.style.color='#e07070';}}
                       onMouseOut={e=>{e.currentTarget.style.borderColor='#e8e4de';e.currentTarget.style.color='#bbb';}}>✕</button>
                   )}
-                  <div onClick={()=>toggleHabit(h)} style={{width:21,height:21,borderRadius:'50%',border:`2px solid ${d?'#8aad8a':'#e8e4de'}`,background:d?'#8aad8a':'white',display:'flex',alignItems:'center',justifyContent:'center',fontSize:11,color:d?'white':'transparent',cursor:'pointer'}}>✓</div>
+                  <div onClick={()=>tapHabit(h)} style={{width:21,height:21,borderRadius:'50%',border:`2px solid ${d?'#8aad8a':'#e8e4de'}`,background:d?'#8aad8a':'white',display:'flex',alignItems:'center',justifyContent:'center',fontSize:11,color:d?'white':'transparent',cursor:'pointer'}}>✓</div>
                 </div>
               </div>
-              <div onClick={()=>toggleHabit(h)} style={{cursor:'pointer'}}>
-                <div style={{fontSize:13,fontWeight:500,marginBottom:5}}>{h.name}</div>
+              <div onClick={()=>tapHabit(h)} style={{cursor:'pointer'}}>
+                <div style={{fontSize:13,fontWeight:500,marginBottom:5}}>{h.name}{(()=>{ const r=repeatOf(`habit:${h.key}`, h.name, d); return r.n>1 ? <span style={{marginLeft:6,fontSize:10,fontWeight:700,color:'#5a7a5a',background:'#f0f7f0',borderRadius:99,padding:'2px 7px'}}>{r.done}/{r.n}</span> : null; })()}</div>
                 <div style={{display:'flex',gap:6,flexWrap:'wrap',alignItems:'center'}}>
                   {(()=>{ const p=pillarInfo(h); return p ? <span style={{fontSize:10,fontWeight:700,color:p.color,background:p.bg,borderRadius:99,padding:'2px 8px'}}>{p.icon} {p.label}</span> : null; })()}
                   {h.time&&<span style={{fontSize:10,color:'#888'}}>{h.time}</span>}
@@ -2249,14 +2264,15 @@ function askHow(key, label, icon, then) { setHowFor({ key, label, icon, then });
     const linkedGoal = linkedGoalsByHabitKey[h.key];
     if(linkedGoal && linkedGoal.state==='goal'){
       const count = linkedGoalWeekCounts[linkedGoal.id]||0;
-      return { ...base, kind:'weekly', done:goalsLoggedToday.has(linkedGoal.id), sub:`${count} of ${linkedGoal.weekly_target} this week`, onTap:()=>logLinkedGoalProgress(linkedGoal), onRelease:()=>releaseHabitFromCard(h.key, linkedGoal.id) };
+      const isDone = goalsLoggedToday.has(linkedGoal.id);
+      return { ...base, kind:'weekly', done:isDone, repeat:repeatOf(`habit:${h.key}`, h.name, isDone), sub:`${count} of ${linkedGoal.weekly_target} this week`, onTap:()=>withRepeat(`habit:${h.key}`, h.name, isDone, ()=>logLinkedGoalProgress(linkedGoal)), onRelease:()=>releaseHabitFromCard(h.key, linkedGoal.id) };
     }
     const isNewHabit = !linkedGoal && !streaks[h.key]?.longest_streak;
     if(!linkedGoal && (isHabitStale(h.key) || isNewHabit)){
       return { ...base, kind:'pick', sub:isNewHabit ? 'How many days a week?' : 'Slipped a while back. How many days a week to rebuild?', onPick:(n)=>setHabitGoalFrequency(h,n), onRelease:()=>releaseHabitFromCard(h.key, null) };
     }
     const streak = streaks[h.key]?.current_streak||0;
-    return { ...base, kind:'check', done:done.includes(h.key), sub:[h.isCustom?'Your own step':null, streak?`${streak}d streak`:null, `+${h.coins} 🪙`].filter(Boolean).join(' · '), onTap:()=>toggleHabit(h), onRelease:()=>removeHabit(h.key) };
+    return { ...base, kind:'check', done:done.includes(h.key), repeat:repeatOf(`habit:${h.key}`, h.name, done.includes(h.key)), sub:[h.isCustom?'Your own step':null, streak?`${streak}d streak`:null, `+${h.coins} 🪙`].filter(Boolean).join(' · '), onTap:()=>tapHabit(h), onRelease:()=>removeHabit(h.key) };
   });
 
   const TabDashboard=()=>{
@@ -2428,7 +2444,7 @@ function askHow(key, label, icon, then) { setHowFor({ key, label, icon, then });
                 </div>
               </div>
             )}
-            <TodaySteps userId={userId} toast={toast} onReward={rewardCoins} planSteps={planStepModels}
+            <TodaySteps userId={userId} toast={toast} onReward={rewardCoins} planSteps={planStepModels} style={quizStyle}
               saved={savedForLater.map(h=>({ key:h.key, name:h.name, emoji:h.emoji, onRestore:()=>restoreHabit(h.key) }))}
               headerExtra={EnergyChip()} weekLabel={sustainMode ? '🌟 Sustain Mode' : `Week ${week}`} onOpenGoals={()=>setTab('goals')}/>
             <div style={{marginTop:4}}><TabBadHabits onAdd={()=>setBadHabitOpen(true)} onToast={toast} hideRestDay scroll compact/></div>
@@ -3444,7 +3460,7 @@ function askHow(key, label, icon, then) { setHowFor({ key, label, icon, then });
           onSaved={(ok)=>toast(ok===false ? '✨ Reflection saved on this device (cloud sync failed)' : '✨ Reflection saved')}
         />
       )}
-      {planPillar && <PlanPillarModal pillar={planPillar} onClose={()=>setPlanPillar(null)} onPlanned={(msg)=>{ toast(msg); setPlanTick(n=>n+1); }}/>}{howFor && <PillarHowSheet pillar={howFor} userId={userId} onClose={()=>setHowFor(null)} onContinue={()=>{ const next=howFor.then; setHowFor(null); next?.(); }}/>}
+      {planPillar && <PlanPillarModal pillar={planPillar} onClose={()=>setPlanPillar(null)} onPlanned={(msg)=>{ toast(msg); setPlanTick(n=>n+1); }}/>}{howFor && <PillarHowSheet planSteps={allHabits.filter(h=>pillarForHabit(h)===howFor.key)} pillar={howFor} userId={userId} onClose={()=>setHowFor(null)} onContinue={()=>{ const next=howFor.then; setHowFor(null); next?.(); }}/>}
       {connectionOpen && <ConnectionLogModal onClose={()=>setConnectionOpen(false)} onChange={onConnectionsChanged}/>}
       {statsLogOpen  && <StatsLogModal manualStats={manualStats} saveStats={saveStats} setStatsLogOpen={setStatsLogOpen} focusKey={typeof statsLogOpen==='string' ? statsLogOpen : null}/>}
       {healthInfoOpen && (()=>{
