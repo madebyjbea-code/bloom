@@ -1,0 +1,127 @@
+'use client';
+// Today's steps (Home). One checklist of every baby step due today, grouped
+// by pillar: the steps from your quiz plan (the old habits, ticked through
+// the parent so coins, health and streaks work as before) and the steps of
+// the goals you've added (ticked here; finishing all of a goal's steps logs
+// the day toward its weekly target).
+//
+// planSteps: [{ key, name, emoji, pillar, done, sub, kind, onTap, onPick }]
+//   kind 'check'  → normal checkbox
+//   kind 'weekly' → logs toward a weekly target (sub says "2 of 3 this week")
+//   kind 'pick'   → needs a weekly target first; onPick(n) sets it
+
+import { PILLARS, PILLAR_ORDER } from '../lib/habitPillars';
+import { GOAL_REWARD_COINS, goalPillar, goalSteps } from '../lib/pillarGoals';
+import { usePillarGoals } from '../lib/usePillarGoals';
+
+const FONT = 'DM Sans,sans-serif';
+const OTHER = { key: 'other', label: 'Other steps', icon: '✨', color: '#5a5a52', bg: '#f0ede8' };
+
+function Box({ on }) {
+  return (
+    <span aria-hidden="true" style={{ width: 22, height: 22, borderRadius: 7, boxSizing: 'border-box', flexShrink: 0, border: on ? 'none' : '2px solid #c9c1b4', background: on ? '#2d5a2d' : 'transparent', color: 'white', fontSize: 12, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>{on ? '✓' : ''}</span>
+  );
+}
+
+function Row({ on, title, sub, onClick, emoji }) {
+  return (
+    <button onClick={onClick} aria-pressed={on}
+      style={{ display: 'flex', alignItems: 'center', gap: 10, width: '100%', background: on ? '#f3f8f3' : '#faf7f2', border: 'none', borderRadius: 12, padding: '10px 12px', minHeight: 44, cursor: 'pointer', textAlign: 'left', fontFamily: FONT, color: '#1f2a1f' }}>
+      <Box on={on} />
+      {emoji && <span style={{ fontSize: 16 }} aria-hidden="true">{emoji}</span>}
+      <span style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column' }}>
+        <span style={{ fontSize: 13.5, fontWeight: 600, textDecoration: on ? 'line-through' : 'none', color: on ? '#6a8a6a' : '#1f2a1f' }}>{title}</span>
+        {sub && <span style={{ fontSize: 11.5, color: '#8a8a80' }}>{sub}</span>}
+      </span>
+    </button>
+  );
+}
+
+export default function TodaySteps({ userId, toast, onReward, planSteps = [], headerExtra = null, weekLabel = '', onOpenGoals }) {
+  const { goals, loading, celebrate, tick, isStepDone } = usePillarGoals(userId, { toast, onReward });
+
+  // Group everything by pillar
+  const groups = {};
+  const push = (pk, item) => { (groups[pk] = groups[pk] || []).push(item); };
+  planSteps.forEach((s) => push(s.pillar || 'other', { type: 'plan', s }));
+  goals.forEach((g) => {
+    const steps = goalSteps(g);
+    steps.forEach((name, i) => push(goalPillar(g), { type: 'goal', g, i, name }));
+  });
+  const order = [...PILLAR_ORDER, 'other'].filter((k) => groups[k]?.length);
+
+  // Progress across everything ticked today ('pick' steps aren't due yet)
+  let total = 0, doneN = 0;
+  order.forEach((k) => groups[k].forEach((it) => {
+    if (it.type === 'plan') { if (it.s.kind === 'pick') return; total++; if (it.s.done) doneN++; }
+    else { total++; if (isStepDone(it.g, it.i)) doneN++; }
+  }));
+  const pct = total ? Math.round((doneN / total) * 100) : 0;
+
+  return (
+    <div style={{ background: 'white', border: '1.5px solid #e8e4de', borderRadius: 20, padding: 20, fontFamily: FONT, display: 'flex', flexDirection: 'column', gap: 14 }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+          <div style={{ fontSize: 10, fontWeight: 600, textTransform: 'uppercase', letterSpacing: '1.2px', color: '#888' }}>
+            Today&apos;s steps toward your goals{weekLabel ? ` · ${weekLabel}` : ''}
+          </div>
+          {headerExtra}
+        </div>
+        {onOpenGoals && (
+          <button onClick={onOpenGoals} style={{ background: 'none', border: 'none', color: '#2d5a2d', fontSize: 12, fontWeight: 700, cursor: 'pointer', padding: '6px 0', fontFamily: FONT }}>Goals ›</button>
+        )}
+      </div>
+
+      {celebrate && (
+        <div role="status" style={{ background: '#1a2e1a', color: '#f7f3ed', borderRadius: 14, padding: '10px 14px', fontSize: 13, fontWeight: 600 }}>
+          Goal reached: {celebrate} 🎉 +{GOAL_REWARD_COINS} coins
+        </div>
+      )}
+
+      {!order.length && !loading && (
+        <p style={{ margin: 0, fontSize: 13, color: '#888', lineHeight: 1.5 }}>
+          No baby steps yet. Add a goal to one of your pillars and its steps will show up here each day.
+        </p>
+      )}
+
+      {order.map((pk) => {
+        const P = PILLARS[pk] || OTHER;
+        return (
+          <section key={pk} style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, fontWeight: 700, color: P.color }}>
+              <span style={{ width: 22, height: 22, borderRadius: 7, background: P.bg, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', fontSize: 12 }}>{P.icon}</span>
+              {P.label}
+            </div>
+            {groups[pk].map((it) => {
+              if (it.type === 'goal') {
+                return <Row key={`${it.g.id}-${it.i}`} on={isStepDone(it.g, it.i)} title={it.name} sub={it.g.name} onClick={() => tick(it.g, it.i)} />;
+              }
+              const s = it.s;
+              if (s.kind === 'pick') {
+                return (
+                  <div key={s.key} style={{ background: '#fdf8f3', border: '1.5px dashed #c4a882', borderRadius: 12, padding: '10px 12px', display: 'flex', flexDirection: 'column', gap: 8 }}>
+                    <span style={{ fontSize: 13.5, fontWeight: 600, color: '#7a6040' }}>{s.emoji} {s.name}</span>
+                    <span style={{ fontSize: 11.5, color: '#a08860' }}>{s.sub}</span>
+                    <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
+                      {[1, 2, 3, 4, 5, 7].map((n) => (
+                        <button key={n} onClick={() => s.onPick(n)} style={{ fontSize: 11, fontWeight: 600, padding: '6px 10px', minHeight: 32, borderRadius: 99, border: '1.5px solid #d4af6a', background: 'white', color: '#9a7a2a', cursor: 'pointer', fontFamily: FONT }}>{n === 7 ? 'Daily' : `${n}x`}</button>
+                      ))}
+                    </div>
+                  </div>
+                );
+              }
+              return <Row key={s.key} on={s.done} emoji={s.emoji} title={s.name} sub={s.sub} onClick={s.onTap} />;
+            })}
+          </section>
+        );
+      })}
+
+      {total > 0 && (
+        <div style={{ padding: '11px 14px', background: '#f7f3ed', borderRadius: 12 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, marginBottom: 5 }}><span>Today&apos;s progress</span><span style={{ fontWeight: 600 }}>{doneN}/{total} steps</span></div>
+          <div style={{ height: 7, background: '#e8e4de', borderRadius: 99, overflow: 'hidden' }}><div style={{ height: '100%', width: `${pct}%`, background: 'linear-gradient(90deg,#8aad8a,#5a7a5a)', borderRadius: 99, transition: 'width 0.5s' }} /></div>
+        </div>
+      )}
+    </div>
+  );
+}

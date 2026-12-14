@@ -40,11 +40,12 @@ import DailySchedulingPrompt from './DailySchedulingPrompt';
 // Calendar & scheduling: admin-only beta in the live app (see lib/features.js).
 // Everyone gets it once NEXT_PUBLIC_ENABLE_SCHEDULING=true is set in Vercel.
 import { canUse, isBetaFor } from '../lib/features';
-import { pillarInfo } from '../lib/habitPillars';
+import { pillarInfo, pillarForHabit, PILLAR_ORDER } from '../lib/habitPillars';
 import { getAccessState, isLocked, FREE_TABS } from '../lib/access';
 import FreshStartModal from './FreshStartModal';
 import AdminPanel from './AdminPanel';
 import TabPillarGoals from './TabPillarGoals';
+import TodaySteps from './TodaySteps';
 import RetakeQuiz from './RetakeQuiz';
 import { fitHabits, memberResultLabel } from '../lib/quiz';
 import { getPlanAnswers, deletePlanAnswers } from '../lib/planAnswers';
@@ -128,23 +129,24 @@ const SCENES = [
   { key: 'autumn_forest', name: 'Autumn Forest',   gradient: 'linear-gradient(160deg,#e8a850,#b86820)', emoji: '🍂', cost: 250 },
 ];
 
-// Top-level sidebar (5 items). Habits + More expand into sub-tabs below.
+// Top-level sidebar (5 items). Goals + More expand into sub-tabs below.
+// Habits folded into Goals (Dec 2026): they're the baby steps under each
+// pillar's goals now. The old 'habits' tab key still opens Goals.
 const NAV = [
   { key: 'dashboard', icon: '🌿', label: 'Home' },
-  { key: 'habits',    icon: '✅', label: 'Habits' },
+  { key: 'goals',     icon: '🎯', label: 'Goals' },
   { key: 'companion', icon: '🌸', label: 'Companion' },
   { key: 'nourish',   icon: '🥗', label: 'Nourish' },
   { key: 'more',      icon: '☰',  label: 'More' },
 ];
 
 // Sub-tabs revealed by the horizontal SubNav when you're inside a group.
-// (Quit habits already live inside the Habits tab, so no separate entry.)
+// (Quit habits live at the bottom of the Goals tab, so no separate entry.)
 const GROUPS = {
-  habits: [
-    { key: 'habits',   icon: '✅', label: 'Habits' },
+  goals: [
     { key: 'goals',    icon: '🎯', label: 'Goals' },
     { key: 'routines', icon: '⏱', label: 'Routines' },
-    { key: 'science',  icon: '🔬', label: 'Science' },
+    { key: 'science',  icon: '🔬', label: 'Why it works' },
   ],
   more: [
     { key: 'planner',   icon: '📅', label: 'Planner', feature: 'scheduling' }, // filtered per user in SubNav
@@ -1304,7 +1306,7 @@ function askHow(key, label, icon, then) { setHowFor({ key, label, icon, then });
     if(goal){
       setSuggestedHabits(prev=>prev.filter(h=>h.name!==sg.name));
       toast(`🎯 Building toward: ${sg.name}`);
-      setTab('habits');
+      setTab('goals');
     }
   }
 
@@ -1867,31 +1869,25 @@ function askHow(key, label, icon, then) { setHowFor({ key, label, icon, then });
     );
   };
 
-  // scroll=true → one swipeable row (Home); default grid on the Habits tab
-  const HabitsGrid=({ scroll=false })=>(
-    <div style={{background:'white',border:'1.5px solid #e8e4de',borderRadius:20,padding:22}}>
-      <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:14,gap:8,flexWrap:'wrap'}}>
-        <div style={{display:'flex',alignItems:'center',gap:8,flexWrap:'wrap'}}>
-          <div style={{fontSize:10,fontWeight:600,textTransform:'uppercase',letterSpacing:'1.2px',color:'#888'}}>
-            Today&apos;s Habits · {sustainMode ? '🌟 Sustain Mode' : `Week ${week}`}
-          </div>
-          {energyModeSetupDone && energyMode && (() => {
+  // ── Baby steps (the old habit cards) ─────────────────────────────────────
+  // Program + custom habits now live as baby steps under each pillar's goals.
+  // Same three states as before: normal checkbox, re-proving (weekly log),
+  // and "pick a weekly target". Called as functions (see workflow note).
+  const EnergyChip=()=>(
+    energyModeSetupDone && energyMode && (() => {
             const cfg = {low:{e:'🌙',c:'#8a7a9e',b:'#f3f0f8'},normal:{e:'🌿',c:'#5a7a5a',b:'#f0f7f0'},high:{e:'⚡',c:'#c4880a',b:'#fdf8ed'}};
             const lbl = {low:'Low Energy',normal:'Normal',high:'High Energy'};
             const m = cfg[energyMode];
             return <button onClick={()=>setModeEditorOpen(true)} style={{display:'inline-flex',alignItems:'center',gap:4,padding:'3px 10px',background:m.b,border:`1px solid ${m.c}40`,borderRadius:99,fontSize:11,fontWeight:600,color:m.c,cursor:'pointer',fontFamily:'DM Sans,sans-serif'}}>{m.e} {lbl[energyMode]} <span style={{fontSize:9,opacity:0.6}}>✏️</span></button>;
-          })()}
-        </div>
-        <button onClick={()=>setCustomHabitOpen(true)}
-          style={{display:'flex',alignItems:'center',gap:5,padding:'6px 12px',background:'#f3f8f3',border:'1.5px solid #b5ceb5',borderRadius:99,fontSize:12,fontWeight:600,color:'#5a7a5a',cursor:'pointer',fontFamily:'DM Sans,sans-serif',transition:'all 0.2s'}}>
-          ＋ Add habit
-        </button>
-      </div>
-      <div className={scroll?'habits-scroll':undefined}
-        style={scroll
-          ? {display:'flex',alignItems:'flex-start',gap:10,overflowX:'auto',scrollSnapType:'x mandatory',paddingBottom:6,margin:'0 -4px',paddingLeft:4,paddingRight:4,WebkitOverflowScrolling:'touch'}
-          : {display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(230px,1fr))',gap:10}}>
-        {allHabits.map(h=>{
+          })()
+  );
+  const AddStepButton=()=>(
+    <button onClick={()=>setCustomHabitOpen(true)}
+      style={{display:'flex',alignItems:'center',gap:5,padding:'6px 12px',background:'#f3f8f3',border:'1.5px solid #b5ceb5',borderRadius:99,fontSize:12,fontWeight:600,color:'#5a7a5a',cursor:'pointer',fontFamily:'DM Sans,sans-serif',transition:'all 0.2s'}}>
+      ＋ Add a baby step
+    </button>
+  );
+  const HabitCard=(h)=>{
           const d=done.includes(h.key);
           const streak=streaks[h.key]?.current_streak||0;
           const longest=streaks[h.key]?.longest_streak||0;
@@ -1956,7 +1952,7 @@ function askHow(key, label, icon, then) { setHowFor({ key, label, icon, then });
             return(
               <div key={h.key} style={{border:'1.5px dashed #c4a882',borderRadius:13,padding:13,background:'#fdf8f3'}}>
                 <div style={{display:'flex',alignItems:'center',gap:6,marginBottom:8}}><span style={{fontSize:20,opacity:0.6}}>{h.emoji}</span><span style={{fontSize:13,fontWeight:500,color:'#a08860'}}>{h.name}</span></div>
-                <p style={{fontSize:11,color:'#b09870',marginBottom:9}}>{isNewHabit ? 'How often do you want to build this habit? Pick a weekly target to start.' : 'Slipped a while back — pick a starting frequency to build it back up.'}</p>
+                <p style={{fontSize:11,color:'#b09870',marginBottom:9}}>{isNewHabit ? 'How many days a week do you want to do this? Pick a target to start.' : 'Slipped a while back — pick a starting frequency to build it back up.'}</p>
                 <div style={{display:'flex',gap:5,flexWrap:'wrap'}}>
                   {[1,2,3,4,5,7].map(n=>(
                     <button key={n} onClick={()=>setHabitGoalFrequency(h,n)} style={{fontSize:11,fontWeight:600,padding:'5px 10px',borderRadius:99,border:'1.5px solid #d4af6a',background:'white',color:'#9a7a2a',cursor:'pointer',fontFamily:'DM Sans,sans-serif'}}>{n===7?'Daily':`${n}x`}</button>
@@ -2015,8 +2011,14 @@ function askHow(key, label, icon, then) { setHowFor({ key, label, icon, then });
               )}
             </div>
           );
-        })}
-      </div>
+  };
+  const StepCardsGrid=(list)=>(
+    <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(230px,1fr))',gap:10}}>
+      {list.map(h=>HabitCard(h))}
+    </div>
+  );
+  const RemovedSteps=()=>(
+    <>
       {removedHabits.length>0&&(
         <div style={{marginTop:14,padding:'10px 14px',background:'#fdf8f3',border:'1px solid #e8d9c4',borderRadius:12}}>
           <div style={{fontSize:10,fontWeight:600,textTransform:'uppercase',letterSpacing:1,color:'#c4a882',marginBottom:8}}>Removed from your plan</div>
@@ -2032,11 +2034,13 @@ function askHow(key, label, icon, then) { setHowFor({ key, label, icon, then });
           </div>
         </div>
       )}
+    </>
+  );
+  const StepsProgressBar=()=>(
       <div style={{marginTop:14,padding:'11px 14px',background:'#f7f3ed',borderRadius:12}}>
         <div style={{display:'flex',justifyContent:'space-between',fontSize:12,marginBottom:5}}><span>Today&apos;s Progress</span><span style={{fontWeight:600}}>{doneCount}/{allHabits.length} complete</span></div>
         <div style={{height:7,background:'#e8e4de',borderRadius:99,overflow:'hidden'}}><div style={{height:'100%',width:`${pct}%`,background:'linear-gradient(90deg,#8aad8a,#5a7a5a)',borderRadius:99,transition:'width 0.5s'}}/></div>
       </div>
-    </div>
   );
 
   const Sidebar=()=>(
@@ -2232,6 +2236,23 @@ function askHow(key, label, icon, then) { setHowFor({ key, label, icon, then });
     );
   };
 
+  // Plan baby steps (program + custom habits) in the shape Today's steps uses.
+  // Mirrors HabitCard's three states so nothing changes about how they log.
+  const planStepModels = allHabits.map(h=>{
+    const base = { key:h.key, name:h.name, emoji:h.emoji, pillar:pillarForHabit(h) };
+    const linkedGoal = linkedGoalsByHabitKey[h.key];
+    if(linkedGoal && linkedGoal.state==='goal'){
+      const count = linkedGoalWeekCounts[linkedGoal.id]||0;
+      return { ...base, kind:'weekly', done:goalsLoggedToday.has(linkedGoal.id), sub:`${count} of ${linkedGoal.weekly_target} this week`, onTap:()=>logLinkedGoalProgress(linkedGoal) };
+    }
+    const isNewHabit = !linkedGoal && !streaks[h.key]?.longest_streak;
+    if(!linkedGoal && (isHabitStale(h.key) || isNewHabit)){
+      return { ...base, kind:'pick', sub:isNewHabit ? 'How many days a week?' : 'Slipped a while back. How many days a week to rebuild?', onPick:(n)=>setHabitGoalFrequency(h,n) };
+    }
+    const streak = streaks[h.key]?.current_streak||0;
+    return { ...base, kind:'check', done:done.includes(h.key), sub:[h.isCustom?'Your own step':null, streak?`${streak}d streak`:null, `+${h.coins} 🪙`].filter(Boolean).join(' · '), onTap:()=>toggleHabit(h) };
+  });
+
   const TabDashboard=()=>{
     const today=new Date();
     const wdays=Array.from({length:7},(_,i)=>{
@@ -2246,7 +2267,7 @@ function askHow(key, label, icon, then) { setHowFor({ key, label, icon, then });
       <div style={{padding:'22px 26px',maxWidth:1200}}>
         <div style={{marginBottom:20}}>
           <h1 style={{fontFamily:'Instrument Serif,serif',fontSize:28,fontWeight:400,color:'#1a1a1a',marginBottom:4}}>Good morning, {name} ✨</h1>
-          <p style={{fontSize:13,color:'#888'}}>{sustainMode?'🌟 Sustain Mode':`Week ${week} of 4`} · Day {day} · {Math.max(0, allHabits.length - doneCount)} habits remaining</p>
+          <p style={{fontSize:13,color:'#888'}}>{sustainMode?'🌟 Sustain Mode':`Week ${week} of 4`} · Day {day} · {Math.max(0, allHabits.length - doneCount)} plan steps left</p>
           </div>
 
         {/* Rest day sits at the top — it changes tonight's health dip for the whole day */}
@@ -2401,7 +2422,8 @@ function askHow(key, label, icon, then) { setHowFor({ key, label, icon, then });
                 </div>
               </div>
             )}
-            {HabitsGrid({ scroll:true })}
+            <TodaySteps userId={userId} toast={toast} onReward={rewardCoins} planSteps={planStepModels}
+              headerExtra={EnergyChip()} weekLabel={sustainMode ? '🌟 Sustain Mode' : `Week ${week}`} onOpenGoals={()=>setTab('goals')}/>
             <div style={{marginTop:4}}><TabBadHabits onAdd={()=>setBadHabitOpen(true)} onToast={toast} hideRestDay scroll compact/></div>
             <div style={{background:'#2d5a2d',border:'1.5px solid #3a6a3a',borderRadius:20,padding:20,color:'white'}}>
                 <div style={{fontSize:10,fontWeight:600,textTransform:'uppercase',letterSpacing:'1.2px',color:'#bcd8bc',marginBottom:14}}>Quick start a routine</div>
@@ -2527,13 +2549,35 @@ function askHow(key, label, icon, then) { setHowFor({ key, label, icon, then });
     </div>
   );
 
-  const TabHabits=()=>(
-    <div style={{padding:'22px 26px',maxWidth:900}}>
-      <button onClick={()=>setProgressOpen(true)} style={{marginBottom:14,padding:'9px 16px',background:'white',border:'1.5px solid #b5ceb5',borderRadius:99,cursor:'pointer',fontSize:13,fontWeight:600,color:'#3a6a3a',fontFamily:'DM Sans,sans-serif'}}>📊 My progress — pillars &amp; week by week</button>
-      {HabitsGrid({})}
-      <div style={{marginTop:18}}><ProgressStats/></div>
-      <div style={{marginTop:24}}><TabBadHabits onAdd={()=>setBadHabitOpen(true)} onToast={toast}/></div>
-    </div>
+  // Goals tab: pillar goals + the plan's baby steps (old Habits tab folded in)
+  const stepsByPillar={};
+  allHabits.forEach(h=>{ const pk=pillarForHabit(h)||'other'; (stepsByPillar[pk]=stepsByPillar[pk]||[]).push(h); });
+  const stepCounts=Object.fromEntries(Object.entries(stepsByPillar).map(([k,v])=>[k,v.length]));
+  const TabGoals=()=>(
+    <TabPillarGoals userId={userId} manualStats={manualStats} toast={toast} onReward={rewardCoins}
+      renderSteps={(pk)=>stepsByPillar[pk]?.length ? StepCardsGrid(stepsByPillar[pk]) : null}
+      stepCounts={stepCounts}
+      toolbar={
+        <div style={{display:'flex',gap:8,alignItems:'center',flexWrap:'wrap'}}>
+          <button onClick={()=>setProgressOpen(true)} style={{padding:'8px 14px',background:'white',border:'1.5px solid #b5ceb5',borderRadius:99,cursor:'pointer',fontSize:12,fontWeight:600,color:'#3a6a3a',fontFamily:'DM Sans,sans-serif'}}>📊 My progress</button>
+          {AddStepButton()}
+          {EnergyChip()}
+        </div>
+      }
+      footer={
+        <div>
+          {stepsByPillar.other?.length>0 && (
+            <section style={{display:'flex',flexDirection:'column',gap:10,marginBottom:16}}>
+              <div style={{fontSize:15,fontWeight:700}}>✨ Other baby steps</div>
+              {StepCardsGrid(stepsByPillar.other)}
+            </section>
+          )}
+          {RemovedSteps()}
+          {StepsProgressBar()}
+          <div style={{marginTop:18}}><ProgressStats/></div>
+          <div style={{marginTop:24}}><TabBadHabits onAdd={()=>setBadHabitOpen(true)} onToast={toast}/></div>
+        </div>
+      }/>
   );
 
   const TabRoutines=()=>{
@@ -3175,8 +3219,8 @@ function askHow(key, label, icon, then) { setHowFor({ key, label, icon, then });
 
   const titles={
     dashboard:{t:`Good morning, ${name} ✨`,s:`Week ${week} · Day ${day}`},
-    goals:{t:'Goals 🎯',s:'Your goals under each pillar'},
-    habits:{t:'Habits ✅',s:`${done.length}/${habits.length} complete today`},
+    goals:{t:'Goals 🎯',s:'Your goals and their baby steps, under each pillar'},
+    habits:{t:'Goals 🎯',s:'Your goals and their baby steps, under each pillar'},
 
     routines:{t:routine?`${ROUTINES[routine]?.label} ${ROUTINES[routine]?.icon}`:'Routines ⏱',s:routine?`Step ${rStep+1} of ${ROUTINES[routine]?.steps.length}`:'Guided step-by-step sessions'},
     planner:{t:'Planner 📅',s:'Plan your days around your calendar'},
@@ -3221,8 +3265,7 @@ function askHow(key, label, icon, then) { setHowFor({ key, label, icon, then });
         <div style={{overflowX:'hidden'}}>
           {isLocked(access, tab) ? <LockedTab tab={tab} onUpgrade={openUpgrade} onHome={()=>setTab('dashboard')}/> : <>
           {tab==='dashboard'  && TabDashboard()}
-          {tab==='habits'     && TabHabits()}
-          {tab==='goals'      && <TabPillarGoals userId={userId} manualStats={manualStats} toast={toast} onReward={rewardCoins}/>}
+          {(tab==='goals' || tab==='habits') && TabGoals()}
           {tab==='companion'  && <TabCompanion key={companionView} userId={userId} toast={toast} initialView={companionView} onCustomise={()=>setTab('settings')} onNavigate={(t)=>setTab(t)} onHealthDetails={()=>setHealthInfoOpen(true)}/>}
 
           {tab==='science'    && <TabHabitReview habits={habits} customHabits={customHabits}/>}
@@ -3428,7 +3471,7 @@ function askHow(key, label, icon, then) { setHowFor({ key, label, icon, then });
             onLogSleep={()=>setSleepLogOpen(true)}
             onLogConnection={()=>{ setHealthInfoOpen(false); setConnectionOpen(true); }}
             onGoNourish={()=>setTab('nourish')}
-            onGoHabits={()=>setTab('habits')}
+            onGoHabits={()=>setTab('goals')}
           />
         );
       })()}
