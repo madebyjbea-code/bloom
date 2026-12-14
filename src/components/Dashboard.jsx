@@ -2256,7 +2256,7 @@ function askHow(key, label, icon, then) { setHowFor({ key, label, icon, then });
 
         
         <div style={{display:'grid',gridTemplateColumns:'250px 1fr',gap:18,alignItems:'start'}} className="dash-main-grid">
-          <div style={{display:'flex',flexDirection:'column',gap:16}}>{isFree ? <RestingCompanion onUpgrade={openUpgrade}/> : <CompanionTile/>}</div>
+          <div style={{display:'flex',flexDirection:'column',gap:16}}>{isFree ? <RestingCompanion onUpgrade={openUpgrade}/> : CompanionTile()}</div>
           <div style={{display:'flex',flexDirection:'column',gap:16}}>
             {(()=>{
               let meals=0;
@@ -2318,7 +2318,7 @@ function askHow(key, label, icon, then) { setHowFor({ key, label, icon, then });
                     <div style={{fontSize:10,color:'#aaa',marginTop:3}}>tap to log</div>
                   </>
                 )}
-                <PlanRow pillarKey="sleep" label="Sleep" icon="😴"/>
+                {PlanRow({ pillarKey:"sleep", label:"Sleep", icon:"😴" })}
               </div>
 
               {/* The other five pillars — each opens its own logger */}
@@ -2349,7 +2349,7 @@ function askHow(key, label, icon, then) { setHowFor({ key, label, icon, then });
                     <div style={{fontFamily:'Syne,sans-serif',fontSize:19,fontWeight:700,color:x.v==='—'?'#ccc':'#1a1a1a'}}>{x.v}</div>
                     <div style={{fontSize:11,color:'#888',marginTop:1}}>{x.l}</div>
                     <div style={{fontSize:10,color:'#aaa',marginTop:3}}>{x.sub || (x.v==='—'?'tap to log':x.met?'covered today':'logged · keep going')}</div>
-                    <PlanRow pillarKey={x.key} label={x.l} icon={x.icon}/>
+                    {PlanRow({ pillarKey:x.key, label:x.l, icon:x.icon })}
                   </div>
                 ));
               })()}
@@ -2401,7 +2401,7 @@ function askHow(key, label, icon, then) { setHowFor({ key, label, icon, then });
                 </div>
               </div>
             )}
-            <HabitsGrid scroll/>
+            {HabitsGrid({ scroll:true })}
             <div style={{marginTop:4}}><TabBadHabits onAdd={()=>setBadHabitOpen(true)} onToast={toast} hideRestDay scroll compact/></div>
             <div style={{background:'#2d5a2d',border:'1.5px solid #3a6a3a',borderRadius:20,padding:20,color:'white'}}>
                 <div style={{fontSize:10,fontWeight:600,textTransform:'uppercase',letterSpacing:'1.2px',color:'#bcd8bc',marginBottom:14}}>Quick start a routine</div>
@@ -2530,7 +2530,7 @@ function askHow(key, label, icon, then) { setHowFor({ key, label, icon, then });
   const TabHabits=()=>(
     <div style={{padding:'22px 26px',maxWidth:900}}>
       <button onClick={()=>setProgressOpen(true)} style={{marginBottom:14,padding:'9px 16px',background:'white',border:'1.5px solid #b5ceb5',borderRadius:99,cursor:'pointer',fontSize:13,fontWeight:600,color:'#3a6a3a',fontFamily:'DM Sans,sans-serif'}}>📊 My progress — pillars &amp; week by week</button>
-      <HabitsGrid/>
+      {HabitsGrid({})}
       <div style={{marginTop:18}}><ProgressStats/></div>
       <div style={{marginTop:24}}><TabBadHabits onAdd={()=>setBadHabitOpen(true)} onToast={toast}/></div>
     </div>
@@ -2921,7 +2921,7 @@ function askHow(key, label, icon, then) { setHowFor({ key, label, icon, then });
         {settingsSubTab==='analytics' && isAdmin && <QuizAnalytics/>}
 
         {/* About sub-tab */}
-        {settingsSubTab==='about' && <TabAbout/>}
+        {settingsSubTab==='about' && TabAbout()}
 
         {/* Profile sub-tab */}
         {settingsSubTab==='profile' && <>
@@ -3214,14 +3214,14 @@ function askHow(key, label, icon, then) { setHowFor({ key, label, icon, then });
 
   return(
     <div style={{display:'flex',minHeight:'100vh',background:'#f7f3ed',overflowX:'hidden'}}>
-      <Sidebar/>
+      {Sidebar()}
       <div style={{marginLeft:sidebarOpen?220:0,flex:1,minWidth:0,transition:'margin-left 0.25s ease'}}>
-        <TopBar title={cur.t} sub={cur.s}/>
-        <SubNav/>
+        {TopBar({ title:cur.t, sub:cur.s })}
+        {SubNav()}
         <div style={{overflowX:'hidden'}}>
           {isLocked(access, tab) ? <LockedTab tab={tab} onUpgrade={openUpgrade} onHome={()=>setTab('dashboard')}/> : <>
-          {tab==='dashboard'  && <TabDashboard/>}
-          {tab==='habits'     && <TabHabits/>}
+          {tab==='dashboard'  && TabDashboard()}
+          {tab==='habits'     && TabHabits()}
           {tab==='goals'      && <TabPillarGoals userId={userId} manualStats={manualStats} toast={toast} onReward={rewardCoins}/>}
           {tab==='companion'  && <TabCompanion key={companionView} userId={userId} toast={toast} initialView={companionView} onCustomise={()=>setTab('settings')} onNavigate={(t)=>setTab(t)} onHealthDetails={()=>setHealthInfoOpen(true)}/>}
 
@@ -3229,9 +3229,9 @@ function askHow(key, label, icon, then) { setHowFor({ key, label, icon, then });
           {tab==='nourish'    && <TabNourish userId={userId} coins={coins} setStats={setStats} toast={toast}/>}
           {tab==='routines'   && <TabRoutinesEnhanced routineLog={routineLog} setRoutineLog={setRoutineLog} routineFreqs={routineFreqs} setRoutineFreqs={setRoutineFreqs} coins={coins} userId={userId} toast={toast} allHabits={allHabits} autoStart={autoRoutine} onAutoStartHandled={()=>setAutoRoutine(null)}
             onPillarProgress={(p,amt,step)=>{ bumpPillar(p,amt,step); toast(`${{movement:'🏃',mindfulness:'🧘',water:'💧',connection:'🤝'}[p]||'✓'} ${step?.name||'Step'} counted toward ${p==='water'?'hydration':p}`); }}/>}
-          {tab==='planner' && canSchedule && <TabPlanner/>}
-          {tab==='planet'     && <TabPlanet/>}
-          {tab==='community'  && <TabCommunity/>}
+          {tab==='planner' && canSchedule && TabPlanner()}
+          {tab==='planet'     && TabPlanet()}
+          {tab==='community'  && TabCommunity()}
           {tab==='settings'   && <TabSettings/>}
           {tab==='courses' && canUse('programs', userId) && <TabCourses userId={userId} toast={toast}/>}
           {tab==='roadmap'    && <TabRoadmap onFeedback={()=>setFeedbackOpen(true)}/>}
@@ -3381,8 +3381,8 @@ function askHow(key, label, icon, then) { setHowFor({ key, label, icon, then });
           onSaved={(ok)=>toast(ok===false ? '✨ Reflection saved on this device (cloud sync failed — see notes)' : '✨ Reflection saved — great work this week!')}
         />
       )}
-      {shopOpen      && <ShopModal/>}
-      {donateOpen    && <DonateModal/>}
+      {shopOpen      && ShopModal()}
+      {donateOpen    && DonateModal()}
       {reflOpen      && <ReflModal week={week} refl={refl} setRefl={setRefl} submitRefl={submitRefl}/>}
       {customHabitOpen && <CustomHabitModal onClose={()=>setCustomHabitOpen(false)}/>}
       {progressOpen && (

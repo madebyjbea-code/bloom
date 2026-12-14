@@ -87,20 +87,48 @@ export default function TabBadHabits({ onAdd, onToast, hideRestDay = false, scro
       .eq('user_id', userId)
       .eq('date', today);
     if (data && data.length > 0) {
+      // Only touch the store when the saved row differs from what we already
+      // have, so a reload doesn't trigger another render for nothing.
+      const current = useStore.getState().badHabitLogsToday || {};
       data.forEach(r => {
-        logBadHabit(r.bad_habit_key, { did_it: r.did_it, amount: r.amount, failed: r.failed });
+        const fromDb = { did_it: r.did_it, amount: r.amount, failed: r.failed };
+        const mine = current[r.bad_habit_key];
+        if (mine && mine.did_it === fromDb.did_it && mine.amount === fromDb.amount && mine.failed === fromDb.failed) return;
+        logBadHabit(r.bad_habit_key, fromDb);
       });
     }
   }
 
+  // Put things back if the save failed, so the card, the DB and health agree.
+  function rollback(habitKey, prevLog) {
+    if (prevLog) logBadHabit(habitKey, prevLog); else clearBadHabitLog(habitKey);
+    setHistory(hist => {
+      const day = { ...(hist[today] || {}) };
+      if (prevLog) day[habitKey] = prevLog; else delete day[habitKey];
+      return { ...hist, [today]: day };
+    });
+  }
+
+  // Keep the 7-day strip in step with what was just logged, without a refetch.
+  function setTodayInHistory(habitKey, log) {
+    setHistory(hist => ({ ...hist, [today]: { ...(hist[today] || {}), [habitKey]: log } }));
+  }
+
   async function persistLog(habitKey, log) {
-    if (!userId) return;
+    if (!userId) return true;
     try {
-      await supabase.from('bad_habit_logs').upsert(
+      // Supabase returns errors instead of throwing, so check `error` too.
+      const { error } = await supabase.from('bad_habit_logs').upsert(
         { user_id: userId, bad_habit_key: habitKey, date: today, did_it: log.did_it ?? null, amount: log.amount ?? null, failed: log.failed },
         { onConflict: 'user_id,bad_habit_key,date' }
       );
-    } catch (e) { console.error('persist log', e); }
+      if (error) throw error;
+      return true;
+    } catch (e) {
+      console.error('persist log', e);
+      onToast?.("Couldn't save that log, please try again");
+      return false;
+    }
   }
 
   async function adjustHealth(delta) {
@@ -117,7 +145,8 @@ export default function TabBadHabits({ onAdd, onToast, hideRestDay = false, scro
     const wasPrevFailed = prevLog?.failed === true;
     const newLog = { did_it: didIt, failed: didIt };
     logBadHabit(h.key, newLog);
-    await persistLog(h.key, newLog);
+    setTodayInHistory(h.key, newLog);
+    if (!(await persistLog(h.key, newLog))) { rollback(h.key, prevLog); return; }
 
     // Health adjustment — only on state CHANGE
     if (didIt && !wasPrevFailed) {
@@ -140,7 +169,8 @@ export default function TabBadHabits({ onAdd, onToast, hideRestDay = false, scro
     const nowFailed = num > (h.threshold ?? 0);
     const newLog = { amount: num, failed: nowFailed };
     logBadHabit(h.key, newLog);
-    await persistLog(h.key, newLog);
+    setTodayInHistory(h.key, newLog);
+    if (!(await persistLog(h.key, newLog))) { rollback(h.key, prevLog); return; }
 
     if (nowFailed && !wasPrevFailed) {
       await adjustHealth(-h.healthPenalty);
@@ -323,7 +353,8 @@ export default function TabBadHabits({ onAdd, onToast, hideRestDay = false, scro
                 {/* 7-day mini-history */}
                 <div style={{ display: 'flex', gap: 3, marginTop: 12, justifyContent: 'space-between' }}>
                   {last7.map((d, i) => {
-                    const dayLog = history[d]?.[h.key];
+                    // Today comes from the store, so it matches the card above even before the DB answers.
+                    const dayLog = d === today ? (log ?? history[d]?.[h.key]) : history[d]?.[h.key];
                     const dayFailed = dayLog?.failed === true;
                     const dayLogged = dayLog !== undefined;
                     const isToday = d === today;
