@@ -140,6 +140,11 @@ function Landing({onLogin }: { onLogin: () => void }) {
         </p>
         <a href="/quiz" style={{ ...btn, border: 'none', background: '#2d5a2d', color: 'white', textAlign: 'center', textDecoration: 'none', display: 'block' }}>Start the quiz</a>
         <button onClick={onLogin} style={{ ...btn, border: '1.5px solid #cfc7b9', background: 'white', color: '#2d5a2d' }}>Already a member? Log in</button>
+        <div style={{ fontSize: 12.5, color: '#8a8a80', textAlign: 'center', marginTop: 8 }}>
+          <a href="/terms" style={{ color: '#5a7a5a' }}>Terms</a>
+          <span style={{ color: '#ccc' }}> · </span>
+          <a href="/privacy" style={{ color: '#5a7a5a' }}>Privacy</a>
+        </div>
       </div>
     </div>
   );

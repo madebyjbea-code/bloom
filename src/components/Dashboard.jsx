@@ -2510,7 +2510,7 @@ function askHow(key, label, icon, then) { setHowFor({ key, label, icon, then });
           Your wellness data is yours. WELL is built to respect your privacy — we don't sell data, track you, or share your health information with anyone.
         </p>
         <p style={{fontSize:13,color:'#555',lineHeight:1.7,marginBottom:16}}>
-          <strong>Your rights:</strong> you can see and edit your data in the app, ask for a full copy, or delete everything with Delete My Data below. Read the full <a href="/privacy" target="_blank" style={{color:'#8aad8a',fontWeight:600,textDecoration:'none'}}>Privacy Policy</a>.
+          <strong>Your rights:</strong> you can see and edit your data in the app, ask for a full copy, or delete everything with Delete My Data below. Read the full <a href="/privacy" target="_blank" style={{color:'#8aad8a',fontWeight:600,textDecoration:'none'}}>Privacy Policy</a> and <a href="/terms" target="_blank" style={{color:'#8aad8a',fontWeight:600,textDecoration:'none'}}>Terms of Service</a>.
         </p>
         <button onClick={async()=>{
             if(!window.confirm('Remove your answers about life circumstances (the optional consent part of the quiz)? Your plan stays, it just stops using them.')) return;
